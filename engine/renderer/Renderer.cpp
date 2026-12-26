@@ -912,9 +912,9 @@ private:
             sum += std::log(std::max(glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 1e-6f));
         }
         const float seen = std::exp(sum / static_cast<float>(pixels)) * automaticExposure(lighting);
-        // Only goes part of the way, so that night still looks like night.
-        constexpr float kUsual = 0.155f;
-        const float wanted = std::clamp(std::pow(kUsual / seen, 0.55f), 0.6f, 2.6f);
+        // Only goes part of the way, and aims lower after dark, so that night still looks like night.
+        const float usual = 0.155f * glm::mix(0.25f, 1.0f, glm::smoothstep(-0.2f, 0.0f, lighting.directionToSun.y));
+        const float wanted = std::clamp(std::pow(usual / seen, 0.55f), 0.4f, 2.6f);
         const float progress = adapted_ ? 1.0f - std::exp(-seconds * 1.8f) : 1.0f;
         adapted_ = true;
         adaptation_ *= std::pow(wanted / adaptation_, progress);
