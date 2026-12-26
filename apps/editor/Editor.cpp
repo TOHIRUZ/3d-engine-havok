@@ -821,6 +821,12 @@ void Editor::drawLandscapePanel() {
         landscape.sea = true;
         landscape.seaLevel = 0.0f;
         setTerrain(landscape, makeIsland(static_cast<std::uint32_t>(islandSeed_)));
+        camera_ = makeStartCamera(scene_); // The old place may be inside a mountain now.
+    };
+    const auto newPlain = [&landscape] {
+        Terrain plain;
+        std::fill(plain.heights.begin(), plain.heights.end(), -0.1f); // Just below a floor at zero.
+        setTerrain(landscape, std::move(plain));
     };
     if (!landscape.terrain) {
         brush_.reset();
@@ -829,7 +835,7 @@ void Editor::drawLandscapePanel() {
             newIsland();
         }
         if (ImGui::Button("Создать равнину")) {
-            setTerrain(landscape, Terrain{});
+            newPlain();
         }
     } else {
         ImGui::SeparatorText("Кисть");
@@ -866,7 +872,7 @@ void Editor::drawLandscapePanel() {
             newIsland();
         }
         if (ImGui::Button("Равнина")) {
-            setTerrain(landscape, Terrain{});
+            newPlain();
         }
         if (ImGui::Button("Удалить ландшафт")) {
             landscape = {};
@@ -923,6 +929,14 @@ void Editor::useBrush(const ImVec2& position, const ImVec2& size, bool hovered, 
                 const float speed = brushStrength_ * (inMetres ? brushRadius_ * 0.8f : 10.0f);
                 Terrain changed = *scene_.landscape.terrain;
                 sculpt(changed, *brush_, {center.x, center.z}, brushRadius_, speed * std::min(frameTime, 0.1f), brushLevel_);
+                // Objects stay on the ground when it moves.
+                for (Entity& entity : scene_.entities) {
+                    const glm::vec3& place = entity.position;
+                    if (glm::distance(glm::vec2(place.x, place.z), glm::vec2(center.x, center.z)) < brushRadius_) {
+                        entity.position.y +=
+                            changed.height(place.x, place.z) - scene_.landscape.terrain->height(place.x, place.z);
+                    }
+                }
                 scene_.landscape.terrain = std::make_shared<const Terrain>(std::move(changed));
             }
         }
