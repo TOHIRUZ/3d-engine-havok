@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake --preset windows
+      - run: cmake --build --preset windows --parallel
+      - run: ctest --preset windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-windows
+          path: build/bin/Release/sandbox.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xorg-dev xvfb mesa-vulkan-drivers vulkan-validationlayers
+      - run: cmake --preset linux
+      - run: cmake --build --preset linux
+      - run: ctest --preset linux
+      # Renders one frame on the CPU; fails on any Vulkan validation error.
+      - run: xvfb-run -a build/bin/sandbox --validation --capture frame.bmp
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rendered-frame
+          path: frame.bmp
