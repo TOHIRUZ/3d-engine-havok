@@ -2,6 +2,10 @@
 #extension GL_GOOGLE_include_directive : require
 #include "atmosphere.glsl"
 #include "common.glsl"
+#define FOG_APPLY
+#include "fog.glsl"
+
+layout(set = 0, binding = 4) uniform samplerCube skyCube;
 
 layout(location = 0) in vec2 inNdc;
 layout(location = 0) out vec4 outColor;
@@ -57,5 +61,6 @@ void main() {
         float night = 1.0 - smoothstep(-0.18, 0.02, toSun.y);
         color += vec3(0.9, 0.93, 1.0) * transmittance * night * (moonDisk * 1.6 + starlight * (1.0 - moonDisk)) / exposure;
     }
-    outColor = vec4(color, 1.0);
+    // The haze near the camera, lit and shadowed by the scene.
+    outColor = vec4(applyFog(color, direction * (FOG_RANGE / dot(direction, frame.cameraForward.xyz)), skyCube), 1.0);
 }

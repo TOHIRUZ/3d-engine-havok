@@ -4,12 +4,16 @@
 #include "platform/Window.h"
 #include "renderer/Atmosphere.h"
 #include "renderer/Image.h"
+#include "renderer/Bloom.h"
+#include "renderer/GlobalIllumination.h"
 #include "renderer/PipelineBuilder.h"
 #include "renderer/SkyEnvironment.h"
 #include "renderer/TextureTable.h"
+#include "renderer/VolumetricFog.h"
 #include "renderer/VulkanDevice.h"
 #include "ui/UiLayer.h"
 
+#include "shaders/depth_vert.h"
 #include "shaders/fullscreen_vert.h"
 #include "shaders/mesh_frag.h"
 #include "shaders/mesh_vert.h"
@@ -55,6 +59,12 @@ struct FrameUniforms {
     glm::vec4 sunIlluminance;
     glm::vec4 directionToMoon;
     glm::vec4 moonIlluminance;
+    std::array<glm::vec4, GlobalIllumination::kGrids> voxelGrids;
+    std::array<glm::vec4, GlobalIllumination::kGrids> previousVoxelGrids;
+    glm::uvec4 voxelUpdate;
+    glm::mat4 previousViewProjection;
+    glm::vec4 viewRect;
+    glm::uvec4 frameIndex;
 };
 
 struct InstanceData {
@@ -195,9 +205,12 @@ ShadowCascade fitCascade(const Camera& camera, float aspect, float from, float t
 class Renderer::Impl {
 public:
     Impl(Window& window, const RendererConfig& config)
-        : window_(window), config_(config), device_(window, config.validation), textures_(device_), sky_(device_) {
+        : window_(window), config_(config), device_(window, config.validation), textures_(device_), sky_(device_),
+          gi_(device_), bloom_(device_) {
         createSwapchain();
         createLayouts();
+        gi_.createPipelines(pipelineLayout_);
+        fog_ = std::make_unique<VolumetricFog>(device_, setLayout_);
         createSamplers();
         ImageDesc shadowDesc;
         shadowDesc.extent = {kShadowMapSize, kShadowMapSize};
@@ -228,8 +241,9 @@ public:
             device_.destroyBuffer(mesh.vertices);
             device_.destroyBuffer(mesh.indices);
         }
-        for (const VkPipeline pipeline : {shadowPipeline_, shadowMaskPipeline_, meshPipeline_, meshMaskPipeline_, meshBlendPipeline_,
-                                          skyPipeline_, tonemapPipeline_}) {
+        fog_.reset();
+        for (const VkPipeline pipeline : {depthPipeline_, shadowPipeline_, shadowMaskPipeline_, meshPipeline_,
+                                          meshMaskPipeline_, meshBlendPipeline_, skyPipeline_, tonemapPipeline_}) {
             vkDestroyPipeline(device, pipeline, nullptr);
         }
         for (FrameData& frame : frames_) {
@@ -302,6 +316,8 @@ public:
                               static_cast<std::uint32_t>(surface.alphaMode), 0};
         items_.push_back(item);
     }
+
+    void setGlobalIllumination(bool enabled) { globalIllumination_ = enabled; }
 
     void beginUi() { ui_->beginFrame(); }
 
@@ -390,6 +406,7 @@ private:
             device_.createImage({.extent = extent,
                                  .format = kHdrFormat,
                                  .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT});
+        bloom_.setSource(sceneResolved_);
     }
 
     void destroyRenderTargets() {
@@ -400,16 +417,14 @@ private:
 
     void createLayouts() {
         const std::array bindings{
-            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
-                                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
             VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-            VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
-                                         nullptr},
-            VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
-                                         nullptr},
-            VkDescriptorSetLayoutBinding{4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
-                                         nullptr}};
+            VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr}};
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
         setInfo.pBindings = bindings.data();
@@ -420,7 +435,7 @@ private:
         const std::array pushRanges{
             VkPushConstantRange{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TonemapPush)},
             VkPushConstantRange{VK_SHADER_STAGE_VERTEX_BIT, sizeof(TonemapPush), sizeof(std::uint32_t)}};
-        const std::array setLayouts{setLayout_, textures_.setLayout()};
+        const std::array setLayouts{setLayout_, textures_.setLayout(), gi_.setLayout()};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layoutInfo.setLayoutCount = static_cast<std::uint32_t>(setLayouts.size());
         layoutInfo.pSetLayouts = setLayouts.data();
@@ -431,7 +446,7 @@ private:
 
         const std::array poolSizes{VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                    VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight},
-                                   VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * kFramesInFlight}};
+                                   VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * kFramesInFlight}};
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         poolInfo.maxSets = kFramesInFlight;
         poolInfo.poolSizeCount = static_cast<std::uint32_t>(poolSizes.size());
@@ -515,7 +530,8 @@ private:
         const std::array images{
             VkDescriptorImageInfo{shadowSampler_, shadowMap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             VkDescriptorImageInfo{linearSampler_, sceneResolved_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            VkDescriptorImageInfo{sky_.sampler(), sky_.view(), VK_IMAGE_LAYOUT_GENERAL}};
+            VkDescriptorImageInfo{sky_.sampler(), sky_.view(), VK_IMAGE_LAYOUT_GENERAL},
+            fog_->result(), bloom_.result()};
         for (const FrameData& frame : frames_) {
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = frame.descriptors;
@@ -544,6 +560,17 @@ private:
         shadow.vertexAttributes = 3;
         shadowMaskPipeline_ = createPipeline(device_.handle(), shadow);
 
+        PipelineDesc depth;
+        depth.vertexShader = depth_vert;
+        depth.layout = pipelineLayout_;
+        depth.depthFormat = kDepthFormat;
+        depth.samples = kSamples;
+        depth.vertexAttributes = 1;
+        depth.dynamicCullMode = true;
+        depth.depthWrite = true;
+        depth.depthCompare = VK_COMPARE_OP_GREATER; // Reversed depth, see Camera::projection.
+        depthPipeline_ = createPipeline(device_.handle(), depth);
+
         PipelineDesc mesh;
         mesh.vertexShader = mesh_vert;
         mesh.fragmentShader = mesh_frag;
@@ -554,7 +581,7 @@ private:
         mesh.vertexAttributes = 4;
         mesh.dynamicCullMode = true;
         mesh.depthWrite = true;
-        mesh.depthCompare = VK_COMPARE_OP_GREATER; // Reversed depth, see Camera::projection.
+        mesh.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; // Equal to what the depth pass has drawn.
         meshPipeline_ = createPipeline(device_.handle(), mesh);
         mesh.alphaToCoverage = true;
         meshMaskPipeline_ = createPipeline(device_.handle(), mesh);
@@ -618,7 +645,10 @@ private:
         checkVk(vkResetFences(device, 1, &frame.finished), "Resetting a fence");
 
         const VkRect2D view = clampView(requestedView);
-        uploadFrameData(frame, camera, lighting, view.extent);
+        if (globalIllumination_) {
+            gi_.beginFrame(camera.position);
+        }
+        uploadFrameData(frame, camera, lighting, view);
 
         Buffer capture;
         if (capturePending()) {
@@ -630,12 +660,19 @@ private:
         VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         checkVk(vkBeginCommandBuffer(frame.commands, &beginInfo), "Recording commands");
-        const std::array sets{frame.descriptors, textures_.descriptors()};
+        sky_.update(frame.commands, lighting);
+        const std::array sets{frame.descriptors, textures_.descriptors(), gi_.descriptors()};
         vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0,
                                 static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
-        sky_.update(frame.commands, lighting);
+        vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0,
+                                static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+        if (globalIllumination_) {
+            recordVoxels(frame.commands);
+        }
         recordShadowPass(frame.commands);
+        fog_->update(frame.commands, frame.descriptors);
         recordScenePass(frame.commands, view);
+        bloom_.update(frame.commands, view);
         recordOutputPass(frame.commands, imageIndex, exposure(lighting), view);
         recordPresentTransition(frame.commands, swapchainImages_[imageIndex], capture);
         checkVk(vkEndCommandBuffer(frame.commands), "Recording commands");
@@ -660,8 +697,8 @@ private:
         return {{left, top}, {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)}};
     }
 
-    void uploadFrameData(FrameData& frame, const Camera& camera, const Lighting& lighting, VkExtent2D view) {
-        const float aspect = static_cast<float>(view.width) / static_cast<float>(view.height);
+    void uploadFrameData(FrameData& frame, const Camera& camera, const Lighting& lighting, const VkRect2D& view) {
+        const float aspect = static_cast<float>(view.extent.width) / static_cast<float>(view.extent.height);
         const float tanHalfFov = std::tan(camera.verticalFov * 0.5f);
         const DirectLight light = dominantLight(lighting);
         FrameUniforms uniforms{};
@@ -677,12 +714,19 @@ private:
         uniforms.cameraRight = glm::vec4(camera.right() * tanHalfFov * aspect, 0.0f);
         uniforms.cameraDown = glm::vec4(-camera.up() * tanHalfFov, 0.0f);
         uniforms.cameraForward = glm::vec4(camera.forward(), 0.0f);
-        uniforms.directionToLight = glm::vec4(light.direction, 0.0f);
+        uniforms.directionToLight = glm::vec4(light.direction, lighting.fogHeight);
         uniforms.lightIlluminanceFog = glm::vec4(light.illuminance, lighting.fogDensity);
         uniforms.directionToSun = glm::vec4(lighting.directionToSun, 0.0f);
         uniforms.sunIlluminance = glm::vec4(lighting.sunIlluminance, 0.0f);
         uniforms.directionToMoon = glm::vec4(lighting.directionToMoon, 0.0f);
         uniforms.moonIlluminance = glm::vec4(lighting.moonIlluminance, 0.0f);
+        uniforms.voxelGrids = gi_.grids();
+        uniforms.previousVoxelGrids = gi_.previousGrids();
+        uniforms.voxelUpdate = {gi_.currentGrid(), globalIllumination_ ? 1 : 0, gi_.currentHasHistory() ? 1 : 0, 0};
+        uniforms.previousViewProjection = previousViewProjection_;
+        previousViewProjection_ = uniforms.viewProjection;
+        uniforms.viewRect = {view.offset.x, view.offset.y, view.extent.width, view.extent.height};
+        uniforms.frameIndex.x = frameCount_++;
         std::memcpy(frame.uniforms.mapped, &uniforms, sizeof(uniforms));
 
         buildBatches(camera);
@@ -721,8 +765,11 @@ private:
         }
     }
 
+    // Keeps the bound pipeline when none is given.
     void drawBatches(VkCommandBuffer commands, AlphaMode alphaMode, VkPipeline pipeline, bool cullBackFaces) {
-        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        if (pipeline) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        }
         for (const Batch& batch : batches_) {
             if (batch.alphaMode != alphaMode) {
                 continue;
@@ -734,6 +781,15 @@ private:
             vkCmdBindIndexBuffer(commands, mesh.indices.handle, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(commands, mesh.indexCount, batch.count, 0, 0, batch.firstInstance);
         }
+    }
+
+    void recordVoxels(VkCommandBuffer commands) {
+        gi_.update(commands, [&](std::uint32_t axis) {
+            vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, sizeof(TonemapPush), sizeof(axis),
+                               &axis);
+            drawBatches(commands, AlphaMode::Opaque, VK_NULL_HANDLE, false);
+            drawBatches(commands, AlphaMode::Mask, VK_NULL_HANDLE, false);
+        });
     }
 
     void recordShadowPass(VkCommandBuffer commands) {
@@ -764,7 +820,8 @@ private:
 
         transition(commands, {{shadowMap_.handle, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kDepthStages,
-                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
     }
 
@@ -802,6 +859,8 @@ private:
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(commands, &rendering);
         setViewport(commands, view);
+        // Drawing the depth first saves shading what is hidden.
+        drawBatches(commands, AlphaMode::Opaque, depthPipeline_, true);
         drawBatches(commands, AlphaMode::Opaque, meshPipeline_, true);
         drawBatches(commands, AlphaMode::Mask, meshMaskPipeline_, true);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline_);
@@ -812,7 +871,8 @@ private:
         transition(commands, {{sceneResolved_.handle, VK_IMAGE_ASPECT_COLOR_BIT,
                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                kColorStage, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
+                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
     }
 
     // Tone maps the scene into its rectangle and draws the interface over it.
@@ -924,6 +984,12 @@ private:
     VulkanDevice device_;
     TextureTable textures_;
     SkyEnvironment sky_;
+    GlobalIllumination gi_;
+    Bloom bloom_;
+    std::unique_ptr<VolumetricFog> fog_;
+    bool globalIllumination_ = true;
+    glm::mat4 previousViewProjection_{1.0f};
+    std::uint32_t frameCount_ = 0;
 
     vkb::Swapchain swapchain_;
     std::vector<VkImage> swapchainImages_;
@@ -936,6 +1002,7 @@ private:
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
     VkSampler linearSampler_ = VK_NULL_HANDLE;
     VkSampler shadowSampler_ = VK_NULL_HANDLE;
+    VkPipeline depthPipeline_ = VK_NULL_HANDLE;
     VkPipeline shadowPipeline_ = VK_NULL_HANDLE;
     VkPipeline shadowMaskPipeline_ = VK_NULL_HANDLE;
     VkPipeline meshPipeline_ = VK_NULL_HANDLE;
@@ -968,6 +1035,7 @@ TextureHandle Renderer::createTexture(const TextureData& texture) { return impl_
 void Renderer::draw(MeshHandle mesh, const glm::mat4& transform, const Surface& surface) {
     impl_->draw(mesh, transform, surface);
 }
+void Renderer::setGlobalIllumination(bool enabled) { impl_->setGlobalIllumination(enabled); }
 void Renderer::beginUi() { impl_->beginUi(); }
 void Renderer::render(const Camera& camera, const Lighting& lighting, const ViewRect& view) {
     impl_->render(camera, lighting, view);

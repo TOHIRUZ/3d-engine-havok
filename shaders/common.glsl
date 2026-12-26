@@ -9,12 +9,18 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 cameraRight;            // Scaled so that ndc.x * right + ndc.y * down + forward is the view ray.
     vec4 cameraDown;
     vec4 cameraForward;
-    vec4 directionToLight;       // The sun or the moon, whichever casts shadows.
+    vec4 directionToLight;       // The sun or the moon, whichever casts shadows; w: height scale of the haze.
     vec4 lightIlluminanceFog;    // At the ground; w: fraction of light lost to fog per metre.
     vec4 directionToSun;
     vec4 sunIlluminance;         // Outside the atmosphere.
     vec4 directionToMoon;
     vec4 moonIlluminance;
+    vec4 voxelGrids[4];          // Lowest corner and voxel size, see voxels.glsl.
+    vec4 previousVoxelGrids[4];
+    uvec4 voxelUpdate;           // Renewed grid, whether global illumination is on, whether it has a past.
+    mat4 previousViewProjection;
+    vec4 viewRect;               // Offset and size of the scene in the window, in pixels.
+    uvec4 frameIndex;
 } frame;
 
 const uint ALPHA_OPAQUE = 0u;

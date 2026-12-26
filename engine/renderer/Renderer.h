@@ -65,6 +65,9 @@ public:
 
     // Queues a mesh for the next render() call.
     void draw(MeshHandle mesh, const glm::mat4& transform, const Surface& surface);
+    // Light bouncing between surfaces. On by default; turning it off helps slow graphics cards.
+    void setGlobalIllumination(bool enabled);
+
     // Starts a frame of the user interface. Dear ImGui calls are valid from here until render().
     void beginUi();
 

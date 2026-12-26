@@ -397,6 +397,9 @@ void Editor::drawMenuBar() {
         if (ImGui::MenuItem("Расставить панели заново")) {
             resetLayout_ = true;
         }
+        if (ImGui::MenuItem("Глобальное освещение", nullptr, &globalIllumination_)) {
+            renderer_.setGlobalIllumination(globalIllumination_);
+        }
         ImGui::EndMenu();
     }
 

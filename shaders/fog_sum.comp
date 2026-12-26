@@ -1,0 +1,26 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "fog.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image3D scattering;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image3D result;
+
+// Adds up the cells from the camera outwards.
+void main() {
+    ivec2 column = ivec2(gl_GlobalInvocationID.xy);
+    vec2 ndc = (vec2(column) + 0.5) / FOG_CELLS.xy * 2.0 - 1.0;
+    float rayLength = length(frame.cameraForward.xyz + ndc.x * frame.cameraRight.xyz + ndc.y * frame.cameraDown.xyz);
+    vec3 light = vec3(0.0);
+    float remaining = 1.0;
+    for (int i = 0; i < int(FOG_CELLS.z); ++i) {
+        vec4 cell = imageLoad(scattering, ivec3(column, i));
+        float len = (fogDepth(float(i + 1) / FOG_CELLS.z) - fogDepth(float(i) / FOG_CELLS.z)) * rayLength;
+        float passed = exp(-cell.a * len);
+        light += remaining * cell.rgb * (1.0 - passed) / max(cell.a, 1e-7);
+        remaining *= passed;
+        imageStore(result, ivec3(column, i), vec4(light, remaining));
+    }
+}

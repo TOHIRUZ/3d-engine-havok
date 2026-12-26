@@ -29,6 +29,9 @@ struct Options {
     bool validation = true;
 #endif
     bool vsync = true;
+    bool globalIllumination = true;
+    int width = 1600;
+    int height = 900;
     bool help = false;
     std::optional<std::string> scenePath;
     std::optional<std::string> capturePath;
@@ -39,6 +42,8 @@ constexpr const char* kHelp = R"(Usage: sandbox [options]
   --scene FILE.json    Play a scene saved in the editor instead of the demo
   --validation         Turn on the Vulkan validation layers (on by default in Debug builds)
   --no-vsync           Do not limit the frame rate to the display
+  --size WxH           Size of the window (default 1600x900)
+  --no-gi              Turn off light bouncing between surfaces, which is faster
   --capture FILE.bmp   Simulate, save one frame and exit
   --capture-time SEC   Simulated seconds before the capture (default 3)
   --help               Show this text
@@ -67,6 +72,14 @@ Options parseOptions(int argc, char** argv) {
             options.validation = true;
         } else if (argument == "--no-vsync") {
             options.vsync = false;
+        } else if (argument == "--size") {
+            const std::string size = value();
+            if (std::sscanf(size.c_str(), "%dx%d", &options.width, &options.height) != 2 || options.width < 1 ||
+                options.height < 1) {
+                throw std::invalid_argument("The size must look like 1600x900");
+            }
+        } else if (argument == "--no-gi") {
+            options.globalIllumination = false;
         } else if (argument == "--scene") {
             options.scenePath = value();
         } else if (argument == "--capture") {
@@ -95,15 +108,16 @@ void runCapture(const Options& options, Window& window, Renderer& renderer, cons
         }
         game.update(kFrame);
     }
-    // The first few frames only exercise every frame in flight.
-    for (int i = 0; i < 100; ++i) {
-        if (i == 4) {
+    // Light needs a while to spread from surface to surface.
+    constexpr int kWarmUp = 40;
+    for (int i = 0; i < kWarmUp + 100; ++i) {
+        if (i == kWarmUp) {
             renderer.captureNextFrame(*options.capturePath);
         }
         window.pollEvents();
         game.draw(sceneRenderer);
         renderer.render(camera, scene.lighting());
-        if (i >= 4 && !renderer.capturePending()) {
+        if (i >= kWarmUp && !renderer.capturePending()) {
             return;
         }
     }
@@ -182,8 +196,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         interactive = !options.capturePath;
-        Window window(1600, 900, "Engine sandbox");
+        Window window(options.width, options.height, "Engine sandbox");
         Renderer renderer(window, {options.validation, options.vsync});
+        renderer.setGlobalIllumination(options.globalIllumination);
         const Scene scene = options.scenePath ? loadScene(pathFromUtf8(*options.scenePath)) : makeDemoScene();
         ModelLibrary models;
         if (options.capturePath) {

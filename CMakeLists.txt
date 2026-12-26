@@ -37,6 +37,12 @@ add_library(engine STATIC
     engine/platform/Window.h
     engine/renderer/Atmosphere.cpp
     engine/renderer/Atmosphere.h
+    engine/renderer/Bloom.cpp
+    engine/renderer/Bloom.h
+    engine/renderer/DescriptorSets.cpp
+    engine/renderer/DescriptorSets.h
+    engine/renderer/GlobalIllumination.cpp
+    engine/renderer/GlobalIllumination.h
     engine/renderer/Image.cpp
     engine/renderer/Image.h
     engine/renderer/Mesh.cpp
@@ -49,6 +55,8 @@ add_library(engine STATIC
     engine/renderer/SkyEnvironment.h
     engine/renderer/TextureTable.cpp
     engine/renderer/TextureTable.h
+    engine/renderer/VolumetricFog.cpp
+    engine/renderer/VolumetricFog.h
     engine/renderer/VulkanDevice.cpp
     engine/renderer/VulkanDevice.h
     engine/scene/Camera.cpp
@@ -76,6 +84,14 @@ else()
     target_compile_options(engine PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 engine_add_shaders(engine
+    shaders/bloom_down.comp
+    shaders/bloom_up.comp
+    shaders/depth.vert
+    shaders/fog_scatter.comp
+    shaders/fog_sum.comp
+    shaders/voxel.vert
+    shaders/voxel.frag
+    shaders/voxel_light.comp
     shaders/mesh.vert
     shaders/mesh.frag
     shaders/shadow.vert

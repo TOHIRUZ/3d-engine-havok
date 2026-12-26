@@ -1,0 +1,68 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "fog.glsl"
+#include "shadows.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(set = 0, binding = 4) uniform samplerCube skyCube;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image3D scattering;
+layout(set = 1, binding = 1) uniform sampler3D previousScattering;
+
+const float PI = 3.14159265359;
+
+float henyeyGreenstein(float cosAngle, float g) {
+    return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * cosAngle, 1.5));
+}
+
+// Halton sequence, which spreads the samples of successive frames evenly.
+float halton(uint index, uint base) {
+    float result = 0.0;
+    float fraction = 1.0;
+    while (index > 0u) {
+        fraction /= float(base);
+        result += fraction * float(index % base);
+        index /= base;
+    }
+    return result;
+}
+
+vec3 cellPosition(vec3 cell) {
+    vec3 unit = cell / FOG_CELLS;
+    vec2 ndc = unit.xy * 2.0 - 1.0;
+    vec3 ray = frame.cameraForward.xyz + ndc.x * frame.cameraRight.xyz + ndc.y * frame.cameraDown.xyz;
+    return frame.cameraPositionExposure.xyz + ray * fogDepth(unit.z);
+}
+
+// Light that one metre of haze sends to the camera, and the density of the haze in alpha.
+void main() {
+    vec3 cell = vec3(gl_GlobalInvocationID);
+    uint index = frame.frameIndex.x % 16u + 1u;
+    vec3 position = cellPosition(cell + vec3(halton(index, 2u), halton(index, 3u), halton(index, 5u)));
+
+    float visible = 1.0;
+    for (int cascade = 0; cascade < CASCADES; ++cascade) {
+        vec4 projected = cascadePosition(cascade, position);
+        if (projected.w < 0.99) {
+            visible = texture(shadowMap, vec4(projected.xy, float(cascade), projected.z));
+            break;
+        }
+    }
+    float density = fogDensityAt(position.y);
+    vec3 direction = normalize(position - frame.cameraPositionExposure.xyz);
+    float cosAngle = dot(direction, frame.directionToLight.xyz);
+    // Mostly forwards, with some light in all directions.
+    float phase = mix(henyeyGreenstein(cosAngle, 0.0), henyeyGreenstein(cosAngle, 0.72), 0.6);
+    vec3 fromSky = 0.5 * (textureLod(skyCube, vec3(0.0, 1.0, 0.0), 5.0).rgb + textureLod(skyCube, vec3(0.0, -1.0, 0.0), 5.0).rgb);
+    vec4 result = vec4(density * (frame.lightIlluminanceFog.rgb * phase * visible + fromSky), density);
+
+    // Averages many frames, each with other sample positions.
+    vec4 before = frame.previousViewProjection * vec4(cellPosition(cell + 0.5), 1.0);
+    vec3 beforeCell = vec3(before.xy / before.w * 0.5 + 0.5, fogSlice(before.w));
+    if (frame.frameIndex.x > 0u && before.w > 0.0 && all(greaterThanEqual(beforeCell, vec3(0.0))) &&
+        all(lessThanEqual(beforeCell, vec3(1.0)))) {
+        result = mix(textureLod(previousScattering, beforeCell, 0.0), result, 0.08);
+    }
+    imageStore(scattering, ivec3(cell), result);
+}

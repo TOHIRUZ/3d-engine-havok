@@ -2,8 +2,11 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "textures.glsl"
+#include "shadows.glsl"
+#include "voxels.glsl"
+#define FOG_APPLY
+#include "fog.glsl"
 
-layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadowMap;
 layout(set = 0, binding = 4) uniform samplerCube skyCube;
 
 layout(location = 0) in vec3 inWorldPosition;
@@ -24,18 +27,16 @@ float cascadeVisibility(int cascade, vec3 normal, out float border) {
     // Sampling slightly off the surface keeps it from shadowing itself.
     float slope = 1.0 - max(dot(normal, frame.directionToLight.xyz), 0.0);
     vec3 position = inWorldPosition + normal * frame.shadowTexelSizes[cascade] * (1.0 + 2.0 * slope);
-    vec3 projected = (frame.shadowViewProjections[cascade] * vec4(position, 1.0)).xyz;
-    border = max(abs(projected.x), abs(projected.y));
-    if (border >= 1.0 || projected.z >= 1.0) {
-        border = 1.0; // Also behind the far end, which matters when the light comes in low.
+    vec4 projected = cascadePosition(cascade, position);
+    border = projected.w;
+    if (border >= 1.0) {
         return 1.0;
     }
-    vec2 uv = projected.xy * 0.5 + 0.5;
     vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0).xy);
     float lit = 0.0;
     for (float y = -1.5; y <= 1.5; y += 1.0) {
         for (float x = -1.5; x <= 1.5; x += 1.0) {
-            lit += texture(shadowMap, vec4(uv + vec2(x, y) * texel, float(cascade), projected.z));
+            lit += texture(shadowMap, vec4(projected.xy + vec2(x, y) * texel, float(cascade), projected.z));
         }
     }
     return lit / 16.0;
@@ -165,19 +166,23 @@ void main() {
         color += brdf * frame.lightIlluminanceFog.rgb * NoL * lightVisibility(faceNormal);
     }
 
-    // Light and reflections from the whole sky, as if nothing stood in the way.
+    // Light and reflections from the surroundings and the sky.
     vec3 reflectance = environmentReflectance(f0, roughness, NoV);
-    vec3 skyDiffuse = textureLod(skyCube, normal, SKY_DIFFUSE_LEVEL).rgb;
-    vec3 skySpecular = textureLod(skyCube, reflect(-toCamera, normal), roughness * SKY_ROUGHEST_LEVEL).rgb;
+    vec3 reflected = reflect(-toCamera, normal);
+    vec3 skyDiffuse;
+    vec3 skySpecular = textureLod(skyCube, reflected, roughness * SKY_ROUGHEST_LEVEL).rgb;
+    if (frame.voxelUpdate.y != 0u) {
+        skyDiffuse = gatherDiffuseLight(skyCube, inWorldPosition, faceNormal, normal);
+        float size = voxelSizeAt(inWorldPosition);
+        vec4 cone = traceVoxelCone(inWorldPosition + faceNormal * size * 1.5, reflected,
+                                   clamp(roughness * roughness, 0.06, 0.8), size * 0.5, size, 48);
+        skySpecular = cone.rgb + (1.0 - cone.a) * skySpecular;
+    } else {
+        skyDiffuse = textureLod(skyCube, normal, SKY_DIFFUSE_LEVEL).rgb;
+    }
     color += (diffuseColor * (1.0 - reflectance) * skyDiffuse + reflectance * skySpecular) * occlusion;
     color += instance.emissiveNormalScale.rgb * sampleMaterial(instance.textures.w, inUv).rgb;
 
-    // Distant objects fade into the sky behind them.
-    vec3 fromCamera = -toCamera;
-    float distanceToCamera = length(frame.cameraPositionExposure.xyz - inWorldPosition);
-    float haze = 1.0 - exp(-frame.lightIlluminanceFog.w * distanceToCamera);
-    vec3 hazeDirection = normalize(vec3(fromCamera.x, max(fromCamera.y, 0.02), fromCamera.z));
-    color = mix(color, textureLod(skyCube, hazeDirection, 1.0).rgb, haze);
-
+    color = applyFog(color, inWorldPosition - frame.cameraPositionExposure.xyz, skyCube);
     outColor = vec4(color, alpha);
 }

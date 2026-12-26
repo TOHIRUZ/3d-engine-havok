@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "bloom.glsl"
+
+// Single bright pixels would flicker, so in the first step they count less.
+vec4 weighted(vec3 color, float weight) {
+    if (push.first != 0u) {
+        color = min(color, vec3(2000.0));
+        weight /= 1.0 + max(color.r, max(color.g, color.b));
+    }
+    return vec4(color * weight, weight);
+}
+
+// The 13 samples of Jorge Jimenez, "Next Generation Post Processing in Call of Duty".
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, push.targetSize))) {
+        return;
+    }
+    vec2 center = (vec2(pixel) + 0.5) * 2.0;
+    vec4 sum = weighted(readSource(center), 0.125);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x != 0 || y != 0) {
+                sum += weighted(readSource(center + vec2(x, y) * 2.0), x != 0 && y != 0 ? 0.03125 : 0.0625);
+            }
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        sum += weighted(readSource(center + vec2((i & 1) * 2 - 1, (i & 2) - 1)), 0.125);
+    }
+    imageStore(target, pixel, vec4(sum.rgb / sum.a, 1.0));
+}

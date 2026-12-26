@@ -1,0 +1,19 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "bloom.glsl"
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, push.targetSize))) {
+        return;
+    }
+    vec2 center = (vec2(pixel) + 0.5) * 0.5;
+    vec3 sum = vec3(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            sum += readSource(center + vec2(x, y)) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+        }
+    }
+    // Wide and narrow glow in one; averaging keeps the overall brightness.
+    imageStore(target, pixel, vec4(mix(imageLoad(target, pixel).rgb, sum, 0.6), 1.0));
+}

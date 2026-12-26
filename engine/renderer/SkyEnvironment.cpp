@@ -160,7 +160,7 @@ void SkyEnvironment::update(VkCommandBuffer commands, const Lighting& lighting) 
         dispatch(level);
     }
     barrier(VK_IMAGE_LAYOUT_GENERAL, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kCompute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     current_ = lighting;
     valid_ = true;
 }

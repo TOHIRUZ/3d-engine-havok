@@ -72,6 +72,7 @@ private:
 
     engine::Window& window_;
     engine::Renderer& renderer_;
+    bool globalIllumination_ = true;
     engine::ModelLibrary models_;
     engine::SceneRenderer sceneRenderer_;
 
