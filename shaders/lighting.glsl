@@ -1,6 +1,7 @@
 // How surfaces react to light. Needs common.glsl and GL_EXT_nonuniform_qualifier.
 #include "shadows.glsl"
 #include "voxels.glsl"
+#include "clouds.glsl"
 #define FOG_APPLY
 #include "fog.glsl"
 
@@ -89,7 +90,7 @@ vec3 shade(vec3 position, vec3 faceNormal, vec3 normal, vec3 baseColor, float me
             brdf += NoL * (diffuseColor / PI + specularLobe(f0, roughness, NoL, NoV, max(dot(normal, halfway), 0.0),
                                                             max(dot(toCamera, halfway), 0.0)));
         }
-        color += brdf * frame.lightIlluminanceFog.rgb * lightVisibility(position, faceNormal);
+        color += brdf * frame.lightIlluminanceFog.rgb * lightVisibility(position, faceNormal) * cloudShadow(position);
     }
 
     // Light and reflections from the surroundings and the sky.

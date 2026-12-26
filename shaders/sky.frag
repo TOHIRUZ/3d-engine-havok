@@ -4,7 +4,7 @@
 #include "common.glsl"
 #define FOG_APPLY
 #include "fog.glsl"
-#include "ground.glsl"
+#include "clouds.glsl"
 
 layout(set = 0, binding = 4) uniform samplerCube skyCube;
 
@@ -37,26 +37,12 @@ float stars(vec3 direction) {
     return brightness * exp(-falloff * falloff * 1.5);
 }
 
-float cloudThickness(vec2 position, int octaves) {
-    vec2 p = position / 1500.0 + frame.time.x * vec2(0.004, 0.0025);
-    float sum = 0.0;
-    float weight = 0.5;
-    for (int i = 0; i < octaves; ++i) {
-        sum += weight * noise(p);
-        p = mat2(1.6, 1.2, -1.2, 1.6) * p + 11.3;
-        weight *= 0.5;
-    }
-    float amount = frame.time.y;
-    return smoothstep(0.78 - 0.55 * amount, 1.05 - 0.4 * amount, sum) * min(amount * 8.0, 1.0);
-}
-
 // A layer of clouds high above; alpha tells how much of the sky it hides.
 vec4 clouds(vec3 direction) {
-    const float HEIGHT = 1600.0;
     if (direction.y < 0.02 || frame.time.y <= 0.0) {
         return vec4(0.0);
     }
-    vec2 position = frame.cameraPositionExposure.xz + direction.xz / direction.y * HEIGHT;
+    vec2 position = frame.cameraPositionExposure.xz + direction.xz / direction.y * CLOUD_HEIGHT;
     float thickness = cloudThickness(position, 7);
     if (thickness <= 0.0) {
         return vec4(0.0);

@@ -56,7 +56,7 @@ void main() {
         reflection = cone.rgb + (1.0 - cone.a) * reflection;
     }
 
-    float visible = lightVisibility(inWorldPosition, vec3(0.0, 1.0, 0.0));
+    float visible = lightVisibility(inWorldPosition, vec3(0.0, 1.0, 0.0)) * cloudShadow(inWorldPosition);
     vec3 toLight = frame.directionToLight.xyz;
     vec3 halfway = normalize(toCamera + toLight);
     vec3 glitter = specularLobe(vec3(0.02), clamp(0.12 + blur * 0.5, 0.0, 1.0), max(dot(normal, toLight), 1e-3), NoV,

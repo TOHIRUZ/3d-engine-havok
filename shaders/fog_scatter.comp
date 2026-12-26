@@ -3,6 +3,7 @@
 #include "common.glsl"
 #include "fog.glsl"
 #include "shadows.glsl"
+#include "clouds.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
 
@@ -49,6 +50,7 @@ void main() {
             break;
         }
     }
+    visible *= cloudShadow(position);
     float density = fogDensityAt(position.y);
     vec3 direction = normalize(position - frame.cameraPositionExposure.xyz);
     float cosAngle = dot(direction, frame.directionToLight.xyz);

@@ -134,6 +134,8 @@ Terrain makeIsland(std::uint32_t seed) {
             float height = land * (4.0f + 26.0f * hills * hills) + mountains * crests * 165.0f;
             // A wide beach that keeps falling under water.
             height += inland > 0.0f ? std::min(inland * 24.0f, 3.0f) : std::max(inland * 60.0f, -34.0f);
+            // Deep water at the border, wherever the coast is.
+            height -= 50.0f * glm::smoothstep(0.86f, 1.0f, std::max(std::abs(position.x), std::abs(position.y)) / half);
             terrain.heights[static_cast<std::size_t>(z) * Terrain::kSamples + static_cast<std::size_t>(x)] = height;
         }
     }
