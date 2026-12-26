@@ -19,8 +19,10 @@ jobs:
       - run: ctest --preset windows
       - uses: actions/upload-artifact@v7
         with:
-          name: sandbox-windows
-          path: build/bin/Release/sandbox.exe
+          name: engine-windows
+          path: |
+            build/bin/Release/editor.exe
+            build/bin/Release/sandbox.exe
           if-no-files-found: error
 
   linux:
@@ -35,9 +37,10 @@ jobs:
       - run: cmake --preset linux
       - run: cmake --build --preset linux
       - run: ctest --preset linux
-      # Renders one frame on the CPU; fails on any Vulkan validation error.
-      - run: xvfb-run -a build/bin/sandbox --validation --capture frame.bmp
+      # Renders on the CPU; fails on any Vulkan validation error.
+      - run: xvfb-run -a build/bin/sandbox --validation --capture sandbox.bmp
+      - run: xvfb-run -a build/bin/editor --validation --capture editor.bmp
       - uses: actions/upload-artifact@v7
         with:
-          name: rendered-frame
-          path: frame.bmp
+          name: rendered-frames
+          path: "*.bmp"

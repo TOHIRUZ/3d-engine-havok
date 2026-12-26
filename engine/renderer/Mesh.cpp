@@ -53,4 +53,38 @@ MeshData makeSphere(int segments, int rings) {
     return mesh;
 }
 
+MeshData makeCylinder(int segments) {
+    MeshData mesh;
+    const auto rim = [segments](int i) {
+        const float angle = glm::two_pi<float>() * static_cast<float>(i) / static_cast<float>(segments);
+        return glm::vec3(std::cos(angle), 0.0f, std::sin(angle));
+    };
+    for (int i = 0; i <= segments; ++i) {
+        const glm::vec3 normal = rim(i);
+        mesh.vertices.push_back({normal * 0.5f + glm::vec3(0, 0.5f, 0), normal});
+        mesh.vertices.push_back({normal * 0.5f - glm::vec3(0, 0.5f, 0), normal});
+    }
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(segments); ++i) {
+        const std::uint32_t top = i * 2;
+        mesh.indices.insert(mesh.indices.end(), {top, top + 2, top + 3, top, top + 3, top + 1});
+    }
+    for (const float side : {1.0f, -1.0f}) {
+        const glm::vec3 normal(0, side, 0);
+        const auto center = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back({normal * 0.5f, normal});
+        for (int i = 0; i <= segments; ++i) {
+            mesh.vertices.push_back({rim(i) * 0.5f + normal * 0.5f, normal});
+        }
+        for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(segments); ++i) {
+            const std::uint32_t a = center + i;
+            if (side > 0.0f) {
+                mesh.indices.insert(mesh.indices.end(), {center, a + 1, a});
+            } else {
+                mesh.indices.insert(mesh.indices.end(), {center, a, a + 1});
+            }
+        }
+    }
+    return mesh;
+}
+
 } // namespace engine

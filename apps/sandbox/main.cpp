@@ -1,28 +1,26 @@
-#include "SandboxScene.h"
-#include "core/FixedTimestep.h"
 #include "core/Log.h"
+#include "platform/ErrorDialog.h"
 #include "platform/Window.h"
 #include "renderer/Renderer.h"
 #include "scene/Camera.h"
+#include "scene/DemoScene.h"
+#include "scene/SceneFile.h"
+#include "scene/SceneRenderer.h"
+#include "scene/SceneRuntime.h"
+
+#include <imgui.h>
 
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
-
 using namespace engine;
 
 namespace {
-
-constexpr double kPhysicsStep = 1.0 / 60.0;
 
 struct Options {
 #ifdef NDEBUG
@@ -32,11 +30,13 @@ struct Options {
 #endif
     bool vsync = true;
     bool help = false;
+    std::optional<std::string> scenePath;
     std::optional<std::string> capturePath;
     double captureTime = 3.0;
 };
 
 constexpr const char* kHelp = R"(Usage: sandbox [options]
+  --scene FILE.json    Play a scene saved in the editor instead of the demo
   --validation         Turn on the Vulkan validation layers (on by default in Debug builds)
   --no-vsync           Do not limit the frame rate to the display
   --capture FILE.bmp   Simulate, save one frame and exit
@@ -67,6 +67,8 @@ Options parseOptions(int argc, char** argv) {
             options.validation = true;
         } else if (argument == "--no-vsync") {
             options.vsync = false;
+        } else if (argument == "--scene") {
+            options.scenePath = value();
         } else if (argument == "--capture") {
             options.capturePath = value();
         } else if (argument == "--capture-time") {
@@ -80,57 +82,61 @@ Options parseOptions(int argc, char** argv) {
     return options;
 }
 
-Camera startCamera() {
-    Camera camera;
-    camera.position = {3.0f, 6.0f, 20.0f};
-    camera.yaw = glm::radians(6.0f);
-    camera.pitch = glm::radians(-11.0f);
-    return camera;
-}
-
 // Simulates a fixed amount of time as fast as possible, so that the saved frame is repeatable.
-void runCapture(const Options& options, Window& window, Renderer& renderer, SandboxScene& scene) {
-    const Camera camera = startCamera();
-    const int steps = static_cast<int>(options.captureTime / kPhysicsStep);
-    for (int i = 0; i < steps; ++i) {
-        if (i == steps / 2) {
-            scene.shootBall(camera.position, camera.forward());
+void runCapture(const Options& options, Window& window, Renderer& renderer, const Scene& scene) {
+    const Camera camera = makeStartCamera();
+    SceneRenderer sceneRenderer(renderer);
+    SceneRuntime game(scene);
+    constexpr double kFrame = 1.0 / 60.0;
+    const int frames = static_cast<int>(options.captureTime / kFrame);
+    for (int i = 0; i < frames; ++i) {
+        if (i == frames / 2) {
+            game.shootBall(camera.position, camera.forward());
         }
-        scene.step(static_cast<float>(kPhysicsStep));
+        game.update(kFrame);
     }
-    // A few frames, so that every frame in flight is exercised.
-    for (int i = 0; i < 4; ++i) {
-        window.pollEvents();
-        scene.draw(1.0f);
-        renderer.render(camera, {});
-    }
-    renderer.captureNextFrame(*options.capturePath);
-    for (int attempt = 0; renderer.capturePending(); ++attempt) {
-        if (attempt == 100) {
-            throw std::runtime_error("Could not capture a frame");
+    // The first few frames only exercise every frame in flight.
+    for (int i = 0; i < 100; ++i) {
+        if (i == 4) {
+            renderer.captureNextFrame(*options.capturePath);
         }
         window.pollEvents();
-        scene.draw(1.0f);
-        renderer.render(camera, {});
+        game.draw(sceneRenderer);
+        renderer.render(camera, scene.lighting());
+        if (i >= 4 && !renderer.capturePending()) {
+            return;
+        }
     }
+    throw std::runtime_error("Could not capture a frame");
 }
 
-void runInteractive(Window& window, Renderer& renderer, SandboxScene& scene) {
+void drawOverlay(const std::string& text) {
+    const float margin = ImGui::GetFontSize() * 0.6f;
+    ImGui::SetNextWindowPos({margin, margin});
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    ImGui::Begin("overlay", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::End();
+}
+
+void runInteractive(Window& window, Renderer& renderer, const Scene& scene) {
     std::cout << kHelp << std::endl;
     using Clock = std::chrono::steady_clock;
-    Camera camera = startCamera();
+    const Lighting lighting = scene.lighting();
+    SceneRenderer sceneRenderer(renderer);
+    auto game = std::make_unique<SceneRuntime>(scene);
+    Camera camera = makeStartCamera();
     FlyCameraController controller;
-    FixedTimestep timestep(kPhysicsStep);
     bool paused = false;
     auto previousTime = Clock::now();
-    auto titleTime = previousTime;
-    int titleFrames = 0;
 
     while (!window.shouldClose()) {
         const glm::ivec2 size = window.framebufferSize();
         if (size.x == 0 || size.y == 0) {
             window.waitEvents();
-            previousTime = Clock::now(); // Physics does not run while minimized.
+            previousTime = Clock::now(); // The game does not run while minimized.
             continue;
         }
         window.pollEvents();
@@ -145,32 +151,23 @@ void runInteractive(Window& window, Renderer& renderer, SandboxScene& scene) {
             paused = !paused;
         }
         if (window.wasPressed(Key::R)) {
-            scene.reset();
+            game = std::make_unique<SceneRuntime>(scene);
         }
-        controller.update(camera, window, static_cast<float>(frameTime));
+        controller.update(camera, window, static_cast<float>(frameTime), {});
         if (window.wasPressed(MouseButton::Left)) {
-            scene.shootBall(camera.position, camera.forward());
+            game->shootBall(camera.position, camera.forward());
         }
-
         if (!paused) {
-            const int steps = timestep.advance(frameTime);
-            for (int i = 0; i < steps; ++i) {
-                scene.step(timestep.step());
-            }
+            game->update(frameTime);
         }
-        scene.draw(timestep.alpha());
-        renderer.render(camera, {});
 
-        ++titleFrames;
-        const double titleAge = std::chrono::duration<double>(now - titleTime).count();
-        if (titleAge >= 0.5) {
-            char title[256];
-            std::snprintf(title, sizeof(title), "Engine sandbox | %.0f FPS | %zu objects | %s%s", titleFrames / titleAge,
-                          scene.objectCount(), renderer.deviceName().c_str(), paused ? " | paused" : "");
-            window.setTitle(title);
-            titleTime = now;
-            titleFrames = 0;
-        }
+        renderer.beginUi();
+        char text[256];
+        std::snprintf(text, sizeof(text), "%.0f FPS\nОбъектов: %zu%s", ImGui::GetIO().Framerate, game->objectCount(),
+                      paused ? "\nПауза" : "");
+        drawOverlay(text);
+        game->draw(sceneRenderer);
+        renderer.render(camera, lighting);
     }
 }
 
@@ -187,7 +184,7 @@ int main(int argc, char** argv) {
         interactive = !options.capturePath;
         Window window(1600, 900, "Engine sandbox");
         Renderer renderer(window, {options.validation, options.vsync});
-        SandboxScene scene(renderer);
+        const Scene scene = options.scenePath ? loadScene(pathFromUtf8(*options.scenePath)) : makeDemoScene();
         if (options.capturePath) {
             runCapture(options, window, renderer, scene);
         } else {
@@ -196,13 +193,8 @@ int main(int argc, char** argv) {
         // Lets automated runs fail on Vulkan misuse.
         return renderer.validationErrorCount() == 0 ? 0 : 1;
     } catch (const std::exception& error) {
-        logError(error.what());
-#ifdef _WIN32
-        // The console closes with the program when it was started from Explorer.
-        if (interactive) {
-            MessageBoxA(nullptr, error.what(), "Engine sandbox", MB_OK | MB_ICONERROR);
-        }
-#endif
+        // Automated runs must not wait for someone to close a dialog.
+        interactive ? showFatalError(error.what()) : logError(error.what());
         return 1;
     }
 }

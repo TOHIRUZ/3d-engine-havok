@@ -15,7 +15,8 @@ enum class MouseButton { Left, Right, Count };
 // The application window together with its keyboard and mouse state.
 class Window {
 public:
-    Window(int width, int height, const std::string& title);
+    // The size is reduced when it does not fit on the screen.
+    Window(int width, int height, const std::string& title, bool maximized = false);
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -25,6 +26,7 @@ public:
     void waitEvents();
     bool shouldClose() const;
     void requestClose();
+    void cancelClose();
     void setTitle(const std::string& title);
 
     bool isDown(Key key) const;

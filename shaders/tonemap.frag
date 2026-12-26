@@ -7,7 +7,6 @@ layout(push_constant) uniform Push {
     uint encodeSrgb; // Set when the swapchain format does not convert to sRGB by itself.
 } push;
 
-layout(location = 0) in vec2 inNdc;
 layout(location = 0) out vec4 outColor;
 
 // ACES filmic curve, fitted by Krzysztof Narkowicz.
@@ -16,7 +15,7 @@ vec3 acesFilmic(vec3 x) {
 }
 
 void main() {
-    vec3 color = acesFilmic(texture(hdrScene, inNdc * 0.5 + 0.5).rgb * push.exposure);
+    vec3 color = acesFilmic(texelFetch(hdrScene, ivec2(gl_FragCoord.xy), 0).rgb * push.exposure);
     if (push.encodeSrgb != 0u) {
         color = mix(1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, color * 12.92, lessThanEqual(color, vec3(0.0031308)));
     }

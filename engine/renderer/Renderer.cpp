@@ -5,6 +5,7 @@
 #include "renderer/Image.h"
 #include "renderer/PipelineBuilder.h"
 #include "renderer/VulkanDevice.h"
+#include "ui/UiLayer.h"
 
 #include "shaders/fullscreen_vert.h"
 #include "shaders/mesh_frag.h"
@@ -112,12 +113,15 @@ constexpr VkPipelineStageFlags2 kColorStage = VK_PIPELINE_STAGE_2_COLOR_ATTACHME
 constexpr VkAccessFlags2 kColorAccess =
     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 
-void setViewport(VkCommandBuffer commands, VkExtent2D extent) {
-    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
+void setViewport(VkCommandBuffer commands, const VkRect2D& area) {
+    const VkViewport viewport{static_cast<float>(area.offset.x),
+                              static_cast<float>(area.offset.y),
+                              static_cast<float>(area.extent.width),
+                              static_cast<float>(area.extent.height),
+                              0.0f,
                               1.0f};
-    const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
-    vkCmdSetScissor(commands, 0, 1, &scissor);
+    vkCmdSetScissor(commands, 0, 1, &area);
 }
 
 bool isSrgb(VkFormat format) { return format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB; }
@@ -155,12 +159,15 @@ public:
         createFrames();
         writeTargetDescriptors();
         createPipelines();
+        ui_ = std::make_unique<UiLayer>(window_, device_, swapchain_.image_format,
+                                        static_cast<std::uint32_t>(swapchainImages_.size()));
         logInfo("Graphics card: " + device_.name());
     }
 
     ~Impl() {
         const VkDevice device = device_.handle();
         vkDeviceWaitIdle(device);
+        ui_.reset();
         for (GpuMesh& mesh : meshes_) {
             device_.destroyBuffer(mesh.vertices);
             device_.destroyBuffer(mesh.indices);
@@ -222,8 +229,11 @@ public:
                         glm::vec4(material.metallic, material.grid ? 1.0f : 0.0f, 0.0f, 0.0f)});
     }
 
-    void render(const Camera& camera, const Lighting& lighting) {
-        renderFrame(camera, lighting);
+    void beginUi() { ui_->beginFrame(); }
+
+    void render(const Camera& camera, const Lighting& lighting, const ViewRect& view) {
+        ui_->endFrame();
+        renderFrame(camera, lighting, view);
         for (auto& queue : queues_) {
             queue.clear();
         }
@@ -237,11 +247,13 @@ public:
 private:
     void createSwapchain() {
         const glm::ivec2 size = window_.framebufferSize();
+        // The interface is drawn in sRGB values, so the preferred formats store them unchanged and
+        // the tone mapping shader converts the scene.
         auto result = vkb::SwapchainBuilder(device_.bootstrapDevice(), device_.surface())
-                          .set_desired_format({VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
-                          .add_fallback_format({VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
-                          .add_fallback_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
+                          .set_desired_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
                           .add_fallback_format({VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
+                          .add_fallback_format({VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
+                          .add_fallback_format({VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
                           .set_desired_present_mode(config_.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR)
                           .add_fallback_present_mode(VK_PRESENT_MODE_IMMEDIATE_KHR)
                           .add_fallback_present_mode(VK_PRESENT_MODE_FIFO_KHR)
@@ -287,6 +299,7 @@ private:
         if (swapchain_.image_format != previousFormat) {
             vkDestroyPipeline(device_.handle(), tonemapPipeline_, nullptr);
             createTonemapPipeline();
+            ui_->setOutputFormat(swapchain_.image_format);
         }
     }
 
@@ -482,7 +495,7 @@ private:
         return semaphore;
     }
 
-    void renderFrame(const Camera& camera, const Lighting& lighting) {
+    void renderFrame(const Camera& camera, const Lighting& lighting, const ViewRect& requestedView) {
         const glm::ivec2 windowSize = window_.framebufferSize();
         if (windowSize.x == 0 || windowSize.y == 0) {
             return; // Minimized.
@@ -507,7 +520,8 @@ private:
         }
         checkVk(vkResetFences(device, 1, &frame.finished), "Resetting a fence");
 
-        uploadFrameData(frame, camera, lighting);
+        const VkRect2D view = clampView(requestedView);
+        uploadFrameData(frame, camera, lighting, view.extent);
 
         Buffer capture;
         if (capturePending()) {
@@ -522,8 +536,8 @@ private:
         vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1,
                                 &frame.descriptors, 0, nullptr);
         recordShadowPass(frame.commands);
-        recordScenePass(frame.commands);
-        recordTonemapPass(frame.commands, imageIndex, lighting.exposure);
+        recordScenePass(frame.commands, view);
+        recordOutputPass(frame.commands, imageIndex, lighting.exposure, view);
         recordPresentTransition(frame.commands, swapchainImages_[imageIndex], capture);
         checkVk(vkEndCommandBuffer(frame.commands), "Recording commands");
 
@@ -535,8 +549,20 @@ private:
         }
     }
 
-    void uploadFrameData(FrameData& frame, const Camera& camera, const Lighting& lighting) {
-        const float aspect = static_cast<float>(swapchain_.extent.width) / static_cast<float>(swapchain_.extent.height);
+    VkRect2D clampView(const ViewRect& view) const {
+        const VkExtent2D full = swapchain_.extent;
+        if (view.width <= 0 || view.height <= 0) {
+            return {{0, 0}, full};
+        }
+        const int left = std::clamp(view.x, 0, static_cast<int>(full.width) - 1);
+        const int top = std::clamp(view.y, 0, static_cast<int>(full.height) - 1);
+        const int right = std::clamp(view.x + view.width, left + 1, static_cast<int>(full.width));
+        const int bottom = std::clamp(view.y + view.height, top + 1, static_cast<int>(full.height));
+        return {{left, top}, {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)}};
+    }
+
+    void uploadFrameData(FrameData& frame, const Camera& camera, const Lighting& lighting, VkExtent2D view) {
+        const float aspect = static_cast<float>(view.width) / static_cast<float>(view.height);
         const float tanHalfFov = std::tan(camera.verticalFov * 0.5f);
         const glm::vec3 toSun = glm::normalize(lighting.directionToSun);
         FrameUniforms uniforms{};
@@ -597,7 +623,7 @@ private:
         rendering.layerCount = 1;
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(commands, &rendering);
-        setViewport(commands, shadowMap_.extent);
+        setViewport(commands, {{0, 0}, shadowMap_.extent});
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
         drawQueuedMeshes(commands);
         vkCmdEndRendering(commands);
@@ -608,7 +634,7 @@ private:
                                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
     }
 
-    void recordScenePass(VkCommandBuffer commands) {
+    void recordScenePass(VkCommandBuffer commands, const VkRect2D& view) {
         transition(commands,
                    {{sceneColor_.handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, kColorStage, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -635,13 +661,13 @@ private:
         depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.clearValue.depthStencil = {0.0f, 0};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea = {{0, 0}, sceneColor_.extent};
+        rendering.renderArea = view;
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(commands, &rendering);
-        setViewport(commands, sceneColor_.extent);
+        setViewport(commands, view);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipeline_);
         drawQueuedMeshes(commands);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline_);
@@ -654,7 +680,8 @@ private:
                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
     }
 
-    void recordTonemapPass(VkCommandBuffer commands, std::uint32_t imageIndex, float exposure) {
+    // Tone maps the scene into its rectangle and draws the interface over it.
+    void recordOutputPass(VkCommandBuffer commands, std::uint32_t imageIndex, float exposure, const VkRect2D& view) {
         // The source stage matches the wait stage of the acquire semaphore in submitAndPresent().
         transition(commands, {{swapchainImages_[imageIndex], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, kColorStage, 0, kColorStage, kColorAccess}});
@@ -662,7 +689,7 @@ private:
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         color.imageView = swapchainViews_[imageIndex];
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
         rendering.renderArea = {{0, 0}, swapchain_.extent};
@@ -670,11 +697,12 @@ private:
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         vkCmdBeginRendering(commands, &rendering);
-        setViewport(commands, swapchain_.extent);
+        setViewport(commands, view);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline_);
         const TonemapPush push{exposure, isSrgb(swapchain_.image_format) ? 0u : 1u};
         vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
         vkCmdDraw(commands, 3, 1, 0, 0);
+        ui_->record(commands);
         vkCmdEndRendering(commands);
     }
 
@@ -787,6 +815,7 @@ private:
     std::vector<GpuMesh> meshes_;
     std::vector<std::vector<InstanceData>> queues_; // Parallel to meshes_.
     std::filesystem::path capturePath_;
+    std::unique_ptr<UiLayer> ui_;
 };
 
 Renderer::Renderer(Window& window, const RendererConfig& config) : impl_(std::make_unique<Impl>(window, config)) {}
@@ -796,7 +825,10 @@ MeshHandle Renderer::createMesh(const MeshData& data) { return impl_->createMesh
 void Renderer::draw(MeshHandle mesh, const glm::mat4& transform, const Material& material) {
     impl_->draw(mesh, transform, material);
 }
-void Renderer::render(const Camera& camera, const Lighting& lighting) { impl_->render(camera, lighting); }
+void Renderer::beginUi() { impl_->beginUi(); }
+void Renderer::render(const Camera& camera, const Lighting& lighting, const ViewRect& view) {
+    impl_->render(camera, lighting, view);
+}
 void Renderer::captureNextFrame(std::filesystem::path path) { impl_->captureNextFrame(std::move(path)); }
 bool Renderer::capturePending() const { return impl_->capturePending(); }
 std::string Renderer::deviceName() const { return impl_->deviceName(); }

@@ -44,6 +44,8 @@ public:
 
     VkDevice handle() const { return device_.device; }
     const vkb::Device& bootstrapDevice() const { return device_; }
+    VkInstance instance() const { return instance_.instance; }
+    VkPhysicalDevice physicalDevice() const { return device_.physical_device.physical_device; }
     VkSurfaceKHR surface() const { return surface_; }
     VkQueue queue() const { return queue_; }
     std::uint32_t queueFamily() const { return queueFamily_; }

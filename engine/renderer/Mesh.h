@@ -20,5 +20,6 @@ struct MeshData {
 
 MeshData makeCube();                                  // Edge length 1, centred.
 MeshData makeSphere(int segments = 32, int rings = 16); // Diameter 1, centred.
+MeshData makeCylinder(int segments = 48); // Diameter and height 1, axis along Y, centred.
 
 } // namespace engine
