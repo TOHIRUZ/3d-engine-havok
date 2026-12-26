@@ -211,7 +211,7 @@ void Editor::importDroppedFiles() {
         for (const std::filesystem::path& file : files) {
             if (!isModelFile(file)) {
                 throw std::runtime_error("Не удалось добавить " + pathToUtf8(file.filename()) +
-                                         ": поддерживаются модели .glb и .gltf.");
+                                         ": поддерживаются модели .fbx, .obj, .glb и .gltf.");
             }
             const std::filesystem::path imported = importModel(file, kModelFolder);
             models_.forget(modelKey(imported)); // The file may have replaced an older one.
@@ -688,7 +688,7 @@ void Editor::drawModelMenu() {
     if (!modelFiles_.empty()) {
         ImGui::Separator();
     }
-    ImGui::TextDisabled("Свои модели .glb и .gltf перетащите в окно");
+    ImGui::TextDisabled("Свои модели .fbx, .obj, .glb и .gltf перетащите в окно");
 }
 
 void Editor::drawPropertiesPanel() {

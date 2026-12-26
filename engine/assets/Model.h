@@ -58,7 +58,7 @@ struct Model {
     std::vector<glm::vec3> hullPoints;
 };
 
-// Reads .gltf and .glb files. Throws std::runtime_error with a message for the user.
+// Reads .gltf, .glb, .fbx and .obj files. Throws std::runtime_error with a message for the user.
 Model loadModel(const std::filesystem::path& path);
 
 // Copies a model together with the files it refers to into the folder and returns its new path.

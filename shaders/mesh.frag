@@ -111,9 +111,9 @@ vec3 mappedNormal(Instance instance, vec3 normal) {
         if (longest <= 0.0) {
             return normal;
         }
-        float scale = inversesqrt(longest);
+        float scale = inversesqrt(longest) * (dot(dx, perpendicularY) < 0.0 ? -1.0 : 1.0);
         tangent *= scale;
-        bitangent *= scale;
+        bitangent *= -scale; // Green points up in a normal map, while v grows downwards.
     }
     vec3 mapped = sampleMaterial(instance.textures.y, inUv).xyz * 2.0 - 1.0;
     mapped.xy *= instance.emissiveNormalScale.w;

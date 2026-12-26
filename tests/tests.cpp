@@ -10,7 +10,9 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -349,6 +351,65 @@ void modelsAreLoaded() {
     std::filesystem::remove(folder);
 }
 
+void writeFile(const std::filesystem::path& path, const std::string& content) {
+    std::ofstream(path, std::ios::binary) << content;
+}
+
+// A 2x2 image of one color.
+std::string bitmap(int red, int green, int blue) {
+    std::string file("BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\2\0\0\0\2\0\0\0\1\0\x18\0", 30);
+    file.resize(54, '\0');
+    for (int row = 0; row < 2; ++row) {
+        for (int column = 0; column < 2; ++column) {
+            file += {static_cast<char>(blue), static_cast<char>(green), static_cast<char>(red)};
+        }
+        file += std::string(2, '\0');
+    }
+    return file;
+}
+
+void texturesAreFoundByName() {
+    const auto folder = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка OBJ");
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder / "source" / "maps");
+    const auto source = folder / "source";
+    // One material names a file on its author's computer, the other only shares its name with files.
+    writeFile(source / "house.obj",
+              "mtllib house.mtl\nv 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+              "usemtl Wall\nf 1/1 2/2 3/3 4/4\nusemtl Roof\nf 1/1 2/2 3/3\n");
+    writeFile(source / "house.mtl", "newmtl Wall\nKd 0.5 0.5 0.5\nmap_Kd C:\\work\\Wall_BaseColor.bmp\nnewmtl Roof\nKd 1 1 1\n");
+    writeFile(source / "maps" / "Wall_BaseColor.bmp", bitmap(200, 10, 10));
+    writeFile(source / "maps" / "Wall_Roughness_2k.bmp", bitmap(60, 60, 60));
+    writeFile(source / "maps" / "Wall_Normal.bmp", bitmap(128, 128, 255));
+    writeFile(source / "maps" / "house_Roof_Color.bmp", bitmap(10, 200, 10));
+    writeFile(source / "maps" / "Fence_Color.bmp", bitmap(1, 1, 1));
+
+    const auto check = [](const Model& model) {
+        CHECK(model.parts.size() == 2 && near(model.size.x, 4.0f, 1e-4f) && near(model.size.y, 2.0f, 1e-4f));
+        const auto pixel = [&model](const std::optional<std::uint32_t>& texture, std::size_t channel) {
+            return texture ? static_cast<int>(model.textures.at(*texture).pixels.at(channel)) : -1;
+        };
+        for (const ModelPart& part : model.parts) {
+            const bool wall = part.mesh.indices.size() == 6;
+            CHECK(pixel(part.material.baseColorTexture, wall ? 0 : 1) == 200);
+            CHECK(part.material.baseColor == glm::vec4(1.0f));
+            CHECK(part.material.normalTexture.has_value() == wall);
+            CHECK(pixel(part.material.metallicRoughnessTexture, 1) == (wall ? 60 : -1));
+            CHECK(part.material.metallic == 0.0f);
+        }
+        // The first corner of the wall is at the bottom left of the texture.
+        for (const Vertex& vertex : model.parts[0].mesh.vertices) {
+            CHECK((vertex.position.y < 0.0f) == (vertex.uv.y > 0.5f));
+        }
+    };
+    check(loadModel(source / "house.obj"));
+    // The copy has to work without the original.
+    const auto imported = importModel(source / "house.obj", folder / "models");
+    std::filesystem::remove_all(source);
+    check(loadModel(imported));
+    std::filesystem::remove_all(folder);
+}
+
 void modelsTakePartInTheGame() {
     ModelLibrary models;
     Scene scene = makeEmptyScene();
@@ -392,6 +453,7 @@ int main() {
     oldScenesKeepTheirSun();
     sunFollowsTheTime();
     modelsAreLoaded();
+    texturesAreFoundByName();
     modelsTakePartInTheGame();
     historyUndoesAndRedoes();
     sceneSurvivesSaving();

@@ -16,8 +16,11 @@ include(cmake/Dependencies.cmake)
 include(cmake/Shaders.cmake)
 
 add_library(engine STATIC
+    engine/assets/FbxModel.cpp
+    engine/assets/GltfModel.cpp
     engine/assets/Model.cpp
     engine/assets/Model.h
+    engine/assets/ModelFormats.h
     engine/assets/ModelLibrary.cpp
     engine/assets/ModelLibrary.h
     engine/core/FixedTimestep.h

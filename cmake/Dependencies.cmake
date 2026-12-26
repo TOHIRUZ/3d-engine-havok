@@ -63,8 +63,9 @@ FetchContent_Declare(stb
     GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
     SYSTEM ${FILES_ONLY})
 FetchContent_MakeAvailable(stb)
-add_library(model_support STATIC "${CMAKE_CURRENT_LIST_DIR}/model_support.cpp")
-target_include_directories(model_support SYSTEM PUBLIC "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
+engine_fetch(ufbx ufbx/ufbx v0.25.0 ${FILES_ONLY})
+add_library(model_support STATIC "${CMAKE_CURRENT_LIST_DIR}/model_support.cpp" "${ufbx_SOURCE_DIR}/ufbx.c")
+target_include_directories(model_support SYSTEM PUBLIC "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}" "${ufbx_SOURCE_DIR}")
 
 engine_fetch(imgui ocornut/imgui v1.93.1-docking ${FILES_ONLY})
 # ImGuizmo's release tags lag behind Dear ImGui, so this is a commit from its main branch.
