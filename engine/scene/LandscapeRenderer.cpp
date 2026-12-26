@@ -172,7 +172,7 @@ void LandscapeRenderer::draw(const Landscape& landscape, const glm::vec3& camera
             const glm::mat4 transform =
                 glm::scale(glm::rotate(glm::translate(glm::mat4(1.0f), plant.position), plant.yaw, glm::vec3(0, 1, 0)),
                            glm::vec3(plant.scale));
-            for (const Part& part : distance < (small ? 45.0f : 70.0f) ? parts.detailed : parts.simple) {
+            for (const Part& part : distance < (small ? 55.0f : 100.0f) ? parts.detailed : parts.simple) {
                 renderer_.draw(part.mesh, transform, part.surface);
             }
         }

@@ -72,6 +72,7 @@ vec3 environmentReflectance(vec3 f0, float roughness, float NoV) {
 // leaves are also lit from behind.
 vec3 shade(vec3 position, vec3 faceNormal, vec3 normal, vec3 baseColor, float metallic, float roughness, float occlusion,
            float translucency, bool sharpReflections) {
+    bool plant = translucency > 0.0;
     vec3 toCamera = normalize(frame.cameraPositionExposure.xyz - position);
     vec3 toLight = frame.directionToLight.xyz;
     vec3 halfway = normalize(toCamera + toLight);
@@ -82,7 +83,7 @@ vec3 shade(vec3 position, vec3 faceNormal, vec3 normal, vec3 baseColor, float me
 
     vec3 color = vec3(0.0);
     bool lit = NoL > 0.0 && dot(faceNormal, toLight) > 0.0;
-    if (lit || translucency > 0.0) {
+    if (lit || plant) {
         vec3 brdf = translucency * diffuseColor / PI * max(dot(-normal, toLight), 0.0);
         if (lit) {
             brdf += NoL * (diffuseColor / PI + specularLobe(f0, roughness, NoL, NoV, max(dot(normal, halfway), 0.0),
@@ -97,8 +98,9 @@ vec3 shade(vec3 position, vec3 faceNormal, vec3 normal, vec3 baseColor, float me
     vec3 skyDiffuse;
     vec3 skySpecular = textureLod(skyCube, reflected, roughness * SKY_ROUGHEST_LEVEL).rgb;
     if (frame.voxelUpdate.y != 0u) {
-        skyDiffuse = gatherDiffuseLight(skyCube, position, faceNormal, normal);
-        if (sharpReflections) {
+        skyDiffuse = plant ? gatherDiffuseLightRoughly(skyCube, position, normal)
+                           : gatherDiffuseLight(skyCube, position, faceNormal, normal);
+        if (sharpReflections && !plant) {
             float size = voxelSizeAt(position);
             vec4 cone = traceVoxelCone(position + faceNormal * size * 1.5, reflected,
                                        clamp(roughness * roughness, 0.06, 0.8), size * 0.5, size, 48);

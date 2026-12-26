@@ -28,9 +28,11 @@
 #include "shaders/water_vert.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -150,6 +152,8 @@ struct FrameData {
     Buffer uniforms;
     Buffer instances;
     Buffer visible; // Indices of instances, for every pass.
+    Buffer brightness; // A tiny copy of the image, see Bloom::copySmallest().
+    VkExtent2D brightnessSize{};
     VkDescriptorSet descriptors = VK_NULL_HANDLE;
 };
 
@@ -293,6 +297,7 @@ public:
             device_.destroyBuffer(frame.uniforms);
             device_.destroyBuffer(frame.instances);
             device_.destroyBuffer(frame.visible);
+            device_.destroyBuffer(frame.brightness);
         }
         device_.destroyBuffer(terrainHeights_);
         destroyRenderTargets();
@@ -616,6 +621,8 @@ private:
             writeBufferDescriptor(frame, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.uniforms);
             reserveStorage(frame, frame.instances, 1, 1024 * sizeof(InstanceData));
             reserveStorage(frame, frame.visible, 8, 1024 * sizeof(std::uint32_t));
+            frame.brightness = device_.createBuffer(Bloom::kSmallestBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                    BufferMemory::Readback);
         }
     }
 
@@ -773,6 +780,7 @@ private:
         checkVk(vkResetFences(device, 1, &frame.finished), "Resetting a fence");
 
         const VkRect2D view = clampView(requestedView);
+        adaptToBrightness(frame, lighting);
         if (globalIllumination_) {
             gi_.beginFrame(camera.position);
         }
@@ -801,6 +809,7 @@ private:
         fog_->update(frame.commands, frame.descriptors);
         recordScenePass(frame.commands, view);
         bloom_.update(frame.commands, view);
+        frame.brightnessSize = bloom_.copySmallest(frame.commands, frame.brightness);
         recordOutputPass(frame.commands, imageIndex, exposure(lighting), view);
         recordPresentTransition(frame.commands, swapchainImages_[imageIndex], capture);
         checkVk(vkEndCommandBuffer(frame.commands), "Recording commands");
@@ -887,7 +896,33 @@ private:
         std::copy(visible_.begin(), visible_.end(), static_cast<std::uint32_t*>(frame.visible.mapped));
     }
 
-    static float exposure(const Lighting& lighting) { return lighting.exposure * automaticExposure(lighting); }
+    // Like an eye, gets used to dark forests and bright beaches within a second or two.
+    void adaptToBrightness(const FrameData& frame, const Lighting& lighting) {
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = std::chrono::duration<float>(now - std::exchange(adaptedAt_, now)).count();
+        const std::uint32_t pixels = frame.brightnessSize.width * frame.brightnessSize.height;
+        if (pixels == 0) {
+            return; // Nothing has been drawn yet.
+        }
+        device_.invalidate(frame.brightness);
+        const auto* colors = static_cast<const std::uint64_t*>(frame.brightness.mapped);
+        float sum = 0.0f;
+        for (std::uint32_t i = 0; i < pixels; ++i) {
+            const glm::vec3 color(glm::unpackHalf4x16(colors[i]));
+            sum += std::log(std::max(glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 1e-6f));
+        }
+        const float seen = std::exp(sum / static_cast<float>(pixels)) * automaticExposure(lighting);
+        // Only goes part of the way, so that night still looks like night.
+        constexpr float kUsual = 0.155f;
+        const float wanted = std::clamp(std::pow(kUsual / seen, 0.55f), 0.6f, 2.6f);
+        const float progress = adapted_ ? 1.0f - std::exp(-seconds * 1.8f) : 1.0f;
+        adapted_ = true;
+        adaptation_ *= std::pow(wanted / adaptation_, progress);
+    }
+
+    float exposure(const Lighting& lighting) const {
+        return lighting.exposure * automaticExposure(lighting) * adaptation_;
+    }
 
     // Sorts the queue so that similar items are drawn together, except for transparent ones,
     // which have to be drawn from far to near. Then picks what each pass can see.
@@ -1188,6 +1223,9 @@ private:
     bool globalIllumination_ = true;
     glm::mat4 previousViewProjection_{1.0f};
     std::uint32_t frameCount_ = 0;
+    float adaptation_ = 1.0f;
+    bool adapted_ = false;
+    std::chrono::steady_clock::time_point adaptedAt_ = std::chrono::steady_clock::now();
 
     vkb::Swapchain swapchain_;
     std::vector<VkImage> swapchainImages_;

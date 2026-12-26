@@ -13,7 +13,7 @@
 namespace engine {
 namespace {
 
-constexpr std::uint32_t kMaxLevels = 7;
+constexpr std::uint32_t kMaxLevels = 8;
 
 struct Push {
     glm::ivec2 sourceOffset; // In pixels, like all of these.
@@ -69,7 +69,7 @@ void Bloom::setSource(const Image& scene) {
     ImageDesc desc;
     desc.extent = {std::max((scene.extent.width + 1) / 2, 1u), std::max((scene.extent.height + 1) / 2, 1u)};
     desc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     desc.mipLevels = 1;
     while (desc.mipLevels < kMaxLevels && (std::min(desc.extent.width, desc.extent.height) >> desc.mipLevels) >= 4) {
         ++desc.mipLevels;
@@ -127,6 +127,7 @@ void Bloom::update(VkCommandBuffer commands, const VkRect2D& view) {
         const glm::ivec2 full(std::max(image_.extent.width >> level, 1u), std::max(image_.extent.height >> level, 1u));
         sizes[level] = size = glm::clamp((size + 1) / 2, glm::ivec2(1), full);
     }
+    smallest_ = {static_cast<std::uint32_t>(sizes[levels - 1].x), static_cast<std::uint32_t>(sizes[levels - 1].y)};
     const auto dispatch = [&](std::uint32_t set, const Push& push) {
         const VkDescriptorSet descriptors = (*sets_)[set];
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &descriptors, 0, nullptr);
@@ -147,8 +148,31 @@ void Bloom::update(VkCommandBuffer commands, const VkRect2D& view) {
     for (std::uint32_t level = levels - 1; level-- > 0;) {
         dispatch(kMaxLevels + level, {{0, 0}, sizes[level + 1], sizes[level], 0});
     }
-    barrier(VK_IMAGE_LAYOUT_GENERAL, kCompute, kWrite, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    barrier(VK_IMAGE_LAYOUT_GENERAL, kCompute, kWrite,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+}
+
+VkExtent2D Bloom::copySmallest(VkCommandBuffer commands, const Buffer& target) const {
+    const VkExtent2D size{std::min(smallest_.width, 64u), std::min(smallest_.height, 64u)};
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(levelViews_.size()) - 1, 0, 1};
+    copy.imageExtent = {size.width, size.height, 1};
+    vkCmdCopyImageToBuffer(commands, image_.handle, VK_IMAGE_LAYOUT_GENERAL, target.handle, 1, &copy);
+    VkBufferMemoryBarrier2 toHost{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    toHost.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    toHost.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    toHost.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    toHost.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toHost.buffer = target.handle;
+    toHost.size = VK_WHOLE_SIZE;
+    VkDependencyInfo info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    info.bufferMemoryBarrierCount = 1;
+    info.pBufferMemoryBarriers = &toHost;
+    vkCmdPipelineBarrier2(commands, &info);
+    return size;
 }
 
 } // namespace engine

@@ -75,6 +75,14 @@ vec4 traceVoxelCone(vec3 origin, vec3 direction, float tangent, float start, flo
     return gathered;
 }
 
+// A cheaper version of the function below, with a single wide cone, for leaves and grass that
+// cover each other many times.
+vec3 gatherDiffuseLightRoughly(samplerCube sky, vec3 position, vec3 normal) {
+    float size = voxelSizeAt(position);
+    vec4 cone = traceVoxelCone(position + normal * size * 1.5, normal, 0.9, size * 0.5, size, 10);
+    return cone.rgb + (1.0 - cone.a) * textureLod(sky, normal, 5.0).rgb;
+}
+
 // Average light over the hemisphere around the normal, including the sky where it is visible.
 vec3 gatherDiffuseLight(samplerCube sky, vec3 position, vec3 faceNormal, vec3 normal) {
     float size = voxelSizeAt(position);
