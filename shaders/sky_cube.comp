@@ -1,0 +1,17 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "atmosphere.glsl"
+#include "sky_environment.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Renders the sky into the sharpest level of the environment cube. The sun and moon themselves
+// are left out: their light is computed directly.
+void main() {
+    ivec2 size = imageSize(outputCube).xy;
+    ivec3 texel = ivec3(gl_GlobalInvocationID);
+    vec3 direction = cubeDirection((vec2(texel.xy) + 0.5) / vec2(size) * 2.0 - 1.0, texel.z);
+    vec3 radiance = atmosphereRadiance(direction, push.directionToSun.xyz, push.sunIlluminance.rgb) +
+                    atmosphereRadiance(direction, push.directionToMoon.xyz, push.moonIlluminance.rgb);
+    imageStore(outputCube, texel, vec4(radiance, 1.0));
+}

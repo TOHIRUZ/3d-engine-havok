@@ -70,7 +70,49 @@ std::optional<float> hitCylinder(const glm::vec3& origin, const glm::vec3& direc
     return nearest;
 }
 
+std::optional<float> hitModel(const Model& model, const glm::vec3& origin, const glm::vec3& direction) {
+    // Most rays miss the box around the model, which saves looking at its triangles.
+    const bool inside = glm::all(glm::lessThanEqual(glm::abs(origin), glm::vec3(0.5f)));
+    if (!inside && !hitBox(origin, direction)) {
+        return std::nullopt;
+    }
+    std::optional<float> nearest;
+    for (std::size_t i = 0; i < model.collisionIndices.size(); i += 3) {
+        const glm::vec3& a = model.collisionVertices[model.collisionIndices[i]];
+        const glm::vec3 ab = model.collisionVertices[model.collisionIndices[i + 1]] - a;
+        const glm::vec3 ac = model.collisionVertices[model.collisionIndices[i + 2]] - a;
+        // Moeller-Trumbore intersection; both sides of a triangle count.
+        const glm::vec3 p = glm::cross(direction, ac);
+        const float determinant = glm::dot(ab, p);
+        if (determinant == 0.0f) {
+            continue;
+        }
+        const glm::vec3 toOrigin = origin - a;
+        const float u = glm::dot(toOrigin, p) / determinant;
+        const glm::vec3 q = glm::cross(toOrigin, ab);
+        const float v = glm::dot(direction, q) / determinant;
+        const float t = glm::dot(ac, q) / determinant;
+        if (u >= 0.0f && v >= 0.0f && u + v <= 1.0f && t >= 0.0f && (!nearest || t < *nearest)) {
+            nearest = t;
+        }
+    }
+    return nearest;
+}
+
 } // namespace
+
+glm::vec3 directionToSun(const Sun& sun) {
+    // A late spring day at 45 degrees north.
+    const float latitude = glm::radians(45.0f);
+    const float declination = glm::radians(15.0f);
+    const float hourAngle = glm::radians((sun.time - 12.0f) * 15.0f);
+    const float up = std::sin(latitude) * std::sin(declination) +
+                     std::cos(latitude) * std::cos(declination) * std::cos(hourAngle);
+    const float south = std::sin(latitude) * std::cos(declination) * std::cos(hourAngle) -
+                        std::cos(latitude) * std::sin(declination);
+    const float east = -std::cos(declination) * std::sin(hourAngle);
+    return glm::normalize(glm::angleAxis(glm::radians(sun.heading), glm::vec3(0, 1, 0)) * glm::vec3(east, up, south));
+}
 
 std::uint32_t Scene::add(Entity entity) {
     entity.id = nextId++;
@@ -88,12 +130,14 @@ Entity* Scene::find(std::uint32_t id) {
 }
 
 Lighting Scene::lighting() const {
-    const float azimuth = glm::radians(sun.azimuth);
-    const float elevation = glm::radians(sun.elevation);
     Lighting result;
-    result.directionToSun = {std::cos(elevation) * std::sin(azimuth), std::sin(elevation),
-                             std::cos(elevation) * std::cos(azimuth)};
-    result.sunColor = sun.color * sun.intensity;
+    result.directionToSun = engine::directionToSun(sun);
+    result.sunIlluminance = sun.color * sun.intensity;
+    // A full moon stands opposite the sun. It is much brighter than the real one, whose light
+    // would need an exposure that no display can show together with a lamp.
+    result.directionToMoon = -result.directionToSun;
+    result.moonIlluminance = glm::vec3(0.62f, 0.76f, 1.0f) * (sun.intensity * 0.012f);
+    result.fogDensity = 3.0f / visibility; // exp(-3) leaves 5 % of the light.
     result.exposure = exposure;
     return result;
 }
@@ -107,16 +151,20 @@ void resize(Entity& entity, const glm::vec3& size) {
     constexpr float kMaxSize = 10000.0f;
     glm::vec3 next = glm::clamp(glm::abs(size), kMinSize, kMaxSize);
     const glm::vec3 change = glm::abs(glm::log(next / entity.size));
+    const int axis = change.y > change.x ? (change.z > change.y ? 2 : 1) : (change.z > change.x ? 2 : 0);
     if (entity.shape == Shape::Sphere) {
-        const int axis = change.y > change.x ? (change.z > change.y ? 2 : 1) : (change.z > change.x ? 2 : 0);
         next = glm::vec3(next[axis]);
     } else if (entity.shape == Shape::Cylinder) {
         next.x = next.z = change.z > change.x ? next.z : next.x;
+    } else if (entity.shape == Shape::Model) {
+        const float largest = std::max({entity.size.x, entity.size.y, entity.size.z});
+        next = entity.size * glm::clamp(next[axis] / entity.size[axis], kMinSize / largest, kMaxSize / largest);
     }
     entity.size = next;
 }
 
-std::optional<SceneHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction) {
+std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
+                                const glm::vec3& direction) {
     std::optional<SceneHit> nearest;
     for (const Entity& entity : scene.entities) {
         // Scaling both by the inverse size keeps the ray parameter equal to the world distance.
@@ -128,6 +176,13 @@ std::optional<SceneHit> raycast(const Scene& scene, const glm::vec3& origin, con
         case Shape::Box: distance = hitBox(localOrigin, localDirection); break;
         case Shape::Sphere: distance = hitSphere(localOrigin, localDirection); break;
         case Shape::Cylinder: distance = hitCylinder(localOrigin, localDirection); break;
+        case Shape::Model:
+            if (const Model* model = models.find(entity.model)) {
+                distance = hitModel(*model, localOrigin, localDirection);
+            } else {
+                distance = hitBox(localOrigin, localDirection); // Drawn as a box, too.
+            }
+            break;
         }
         if (distance && (!nearest || *distance < nearest->distance)) {
             nearest = SceneHit{entity.id, *distance};

@@ -5,7 +5,7 @@
 namespace engine {
 
 struct Material {
-    glm::vec3 baseColor{0.8f}; // Linear, not sRGB.
+    glm::vec3 baseColor{0.8f}; // Linear, not sRGB. Tints the textures of a model.
     float roughness = 0.6f;
     float metallic = 0.0f;
     bool grid = false; // Overlays a one-metre world grid, for floors without textures.
@@ -13,10 +13,17 @@ struct Material {
     bool operator==(const Material&) const = default;
 };
 
+// Light that reaches the planet from outside; the renderer works out what the atmosphere does
+// to it on the way down.
 struct Lighting {
-    glm::vec3 directionToSun{0.0f, 1.0f, 0.0f};
-    glm::vec3 sunColor{5.0f};
-    float exposure = 0.65f;
+    glm::vec3 directionToSun{0.0f, 1.0f, 0.0f}; // May point below the horizon.
+    glm::vec3 sunIlluminance{6.5f};
+    glm::vec3 directionToMoon{0.0f, -1.0f, 0.0f};
+    glm::vec3 moonIlluminance{0.0f};
+    float fogDensity = 0.0015f; // Fraction of light lost per metre at ground level.
+    float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
+
+    bool operator==(const Lighting&) const = default;
 };
 
 } // namespace engine

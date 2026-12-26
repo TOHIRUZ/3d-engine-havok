@@ -17,7 +17,7 @@ MeshData makeCube() {
             const glm::vec3 v = glm::cross(normal, u);
             const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
             for (const glm::vec2 corner : {glm::vec2(-1, -1), glm::vec2(1, -1), glm::vec2(1, 1), glm::vec2(-1, 1)}) {
-                mesh.vertices.push_back({0.5f * (normal + u * corner.x + v * corner.y), normal});
+                mesh.vertices.push_back({0.5f * (normal + u * corner.x + v * corner.y), normal, corner * 0.5f + 0.5f});
             }
             for (const std::uint32_t index : {0u, 1u, 2u, 0u, 2u, 3u}) {
                 mesh.indices.push_back(base + index);
@@ -34,7 +34,7 @@ MeshData makeSphere(int segments, int rings) {
         for (int segment = 0; segment <= segments; ++segment) {
             const float phi = glm::two_pi<float>() * static_cast<float>(segment) / static_cast<float>(segments);
             const glm::vec3 normal(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
-            mesh.vertices.push_back({normal * 0.5f, normal});
+            mesh.vertices.push_back({normal * 0.5f, normal, {phi / glm::two_pi<float>(), theta / glm::pi<float>()}});
         }
     }
     const auto stride = static_cast<std::uint32_t>(segments + 1);
@@ -61,8 +61,9 @@ MeshData makeCylinder(int segments) {
     };
     for (int i = 0; i <= segments; ++i) {
         const glm::vec3 normal = rim(i);
-        mesh.vertices.push_back({normal * 0.5f + glm::vec3(0, 0.5f, 0), normal});
-        mesh.vertices.push_back({normal * 0.5f - glm::vec3(0, 0.5f, 0), normal});
+        const float u = static_cast<float>(i) / static_cast<float>(segments);
+        mesh.vertices.push_back({normal * 0.5f + glm::vec3(0, 0.5f, 0), normal, {u, 0}});
+        mesh.vertices.push_back({normal * 0.5f - glm::vec3(0, 0.5f, 0), normal, {u, 1}});
     }
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(segments); ++i) {
         const std::uint32_t top = i * 2;
@@ -71,9 +72,10 @@ MeshData makeCylinder(int segments) {
     for (const float side : {1.0f, -1.0f}) {
         const glm::vec3 normal(0, side, 0);
         const auto center = static_cast<std::uint32_t>(mesh.vertices.size());
-        mesh.vertices.push_back({normal * 0.5f, normal});
+        mesh.vertices.push_back({normal * 0.5f, normal, {0.5f, 0.5f}});
         for (int i = 0; i <= segments; ++i) {
-            mesh.vertices.push_back({rim(i) * 0.5f + normal * 0.5f, normal});
+            const glm::vec3 point = rim(i) * 0.5f;
+            mesh.vertices.push_back({point + normal * 0.5f, normal, {point.x + 0.5f, point.z + 0.5f}});
         }
         for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(segments); ++i) {
             const std::uint32_t a = center + i;

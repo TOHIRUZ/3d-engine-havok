@@ -2,7 +2,9 @@
 
 #include <glm/glm.hpp>
 
+#include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct GLFWwindow;
@@ -35,6 +37,8 @@ public:
     bool wasPressed(MouseButton button) const;
     glm::vec2 mouseDelta() const { return mouseDelta_; }
     float scrollDelta() const { return scrollDelta_; }
+    // Files dropped onto the window since the last call.
+    std::vector<std::filesystem::path> takeDroppedFiles() { return std::exchange(droppedFiles_, {}); }
 
     // Hides the cursor and lets it move without limits, for mouse look.
     void captureCursor(bool capture);
@@ -56,6 +60,7 @@ private:
     glm::vec2 mouseDelta_{0.0f};
     float scrollDelta_ = 0.0f;
     float pendingScroll_ = 0.0f;
+    std::vector<std::filesystem::path> droppedFiles_;
     bool cursorCaptured_ = false;
     bool ignoreNextMouseDelta_ = true;
 };

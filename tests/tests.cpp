@@ -1,6 +1,7 @@
 #include "core/FixedTimestep.h"
 #include "core/History.h"
 #include "physics/PhysicsWorld.h"
+#include "renderer/Atmosphere.h"
 #include "renderer/Mesh.h"
 #include "scene/Camera.h"
 #include "scene/DemoScene.h"
@@ -9,7 +10,9 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -198,7 +201,7 @@ void sceneSurvivesSaving() {
     Scene edited = scene;
     edited.remove(edited.add({}));
     CHECK(edited == scene);
-    edited.sun.elevation = 10;
+    edited.sun.time = 20;
     CHECK(!(edited == scene));
 
     const auto path = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка сцены.json");
@@ -224,6 +227,7 @@ void badSceneFilesAreRejected() {
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"torus"}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","position":"here"}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","rotation":[0,0,0,0]}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":2,"objects":[{"shape":"model","model":"../secret.glb"}]})"));
     // Missing values fall back to defaults and impossible ones are limited.
     const Scene scene =
         sceneFromJson(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","size":[-1,0,2]}]})");
@@ -231,6 +235,7 @@ void badSceneFilesAreRejected() {
 }
 
 void raycastFindsNearestEntity() {
+    ModelLibrary models;
     Scene scene;
     Entity entity;
     entity.position = {0, 0, -10};
@@ -239,26 +244,26 @@ void raycastFindsNearestEntity() {
     entity.position = {0, 0, -5};
     entity.size = glm::vec3(2.0f);
     const auto sphere = scene.add(entity);
-    const auto hit = raycast(scene, {}, {0, 0, -1});
+    const auto hit = raycast(scene, models, {}, {0, 0, -1});
     CHECK(hit && hit->entity == sphere && near(hit->distance, 4.0f, 1e-4f));
-    CHECK(!raycast(scene, {}, {0, 0, 1}));
-    CHECK(raycast(scene, {0, 0, -5}, {0, 0, -1})->entity == far); // Starts inside the sphere.
+    CHECK(!raycast(scene, models, {}, {0, 0, 1}));
+    CHECK(raycast(scene, models, {0, 0, -5}, {0, 0, -1})->entity == far); // Starts inside the sphere.
 
     Scene cylinders;
     entity.shape = Shape::Cylinder;
     entity.position = {0, 0, 0};
     entity.size = {2, 4, 2};
     cylinders.add(entity);
-    CHECK(near(raycast(cylinders, {5, 0, 0}, {-1, 0, 0})->distance, 4.0f, 1e-4f));
-    CHECK(near(raycast(cylinders, {0.5f, 10, 0}, {0, -1, 0})->distance, 8.0f, 1e-4f));
-    CHECK(!raycast(cylinders, {0.9f, 10, 0.9f}, {0, -1, 0})); // Inside the bounding box only.
+    CHECK(near(raycast(cylinders, models, {5, 0, 0}, {-1, 0, 0})->distance, 4.0f, 1e-4f));
+    CHECK(near(raycast(cylinders, models, {0.5f, 10, 0}, {0, -1, 0})->distance, 8.0f, 1e-4f));
+    CHECK(!raycast(cylinders, models, {0.9f, 10, 0.9f}, {0, -1, 0})); // Inside the bounding box only.
 
     Scene rotated;
     entity.shape = Shape::Box;
     entity.size = {1, 1, 10};
     entity.rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
     rotated.add(entity);
-    CHECK(near(raycast(rotated, {4, 0, 5}, {0, 0, -1})->distance, 4.5f, 1e-4f));
+    CHECK(near(raycast(rotated, models, {4, 0, 5}, {0, 0, -1})->distance, 4.5f, 1e-4f));
 }
 
 void resizeKeepsShapesValid() {
@@ -284,7 +289,8 @@ void gameLeavesSceneUntouched() {
     barrel.dynamic = true;
     scene.add(barrel);
     const Scene before = scene;
-    SceneRuntime game(scene);
+    ModelLibrary models;
+    SceneRuntime game(scene, models);
     for (int i = 0; i < 300; ++i) {
         game.update(1.0 / 60.0);
     }
@@ -293,9 +299,162 @@ void gameLeavesSceneUntouched() {
     CHECK(scene == before);
 }
 
+void oldScenesKeepTheirSun() {
+    const Scene scene = sceneFromJson(
+        R"({"format":"engine-scene","version":1,"sun":{"azimuth":52,"elevation":30},"exposure":0.65,"objects":[]})");
+    const glm::vec3 direction = directionToSun(scene.sun);
+    CHECK(near(glm::degrees(std::asin(direction.y)), 30.0f, 0.1f));
+    CHECK(near(glm::degrees(std::atan2(direction.x, direction.z)), 52.0f, 0.1f));
+    CHECK(near(scene.exposure, 1.0f, 1e-5f));
+    CHECK(scene.sun.color == glm::vec3(1.0f));
+}
+
+void sunFollowsTheTime() {
+    const auto at = [](float time) { return directionToSun({.time = time}); };
+    CHECK(at(12).y > at(9).y && at(9).y > at(6).y && at(0).y < -0.3f);
+    CHECK(at(8).x > 0.0f && at(16).x < 0.0f); // Rises in the east.
+    CHECK(near(glm::distance(at(0), at(24)), 0.0f, 1e-5f));
+    // Light gets redder and weaker towards sunset.
+    const glm::vec3 noon = atmosphereTransmittance(at(12));
+    const glm::vec3 evening = atmosphereTransmittance(glm::normalize(glm::vec3(1, 0.05f, 0)));
+    CHECK(evening.r < noon.r && evening.b / evening.r < 0.5f * noon.b / noon.r);
+    CHECK(atmosphereTransmittance(at(0)) == glm::vec3(0.0f));
+}
+
+const std::string kModels = MODELS_DIR "/";
+
+void modelsAreLoaded() {
+    const Model model = loadModel(kModels + "Lantern.glb");
+    CHECK(!model.parts.empty() && !model.textures.empty() && !model.hullPoints.empty());
+    glm::vec3 low(1e9f);
+    glm::vec3 high(-1e9f);
+    for (const ModelPart& part : model.parts) {
+        for (const Vertex& vertex : part.mesh.vertices) {
+            low = glm::min(low, vertex.position);
+            high = glm::max(high, vertex.position);
+        }
+    }
+    CHECK(glm::distance(low, glm::vec3(-0.5f)) < 1e-3f && glm::distance(high, glm::vec3(0.5f)) < 1e-3f);
+
+    ModelLibrary models;
+    const Model* first = models.find(kModels + "Lantern.glb");
+    CHECK(first && models.find(kModels + "Lantern.glb") == first);
+    models.forget(kModels + "Lantern.glb");
+    CHECK(models.find(kModels + "Lantern.glb") != first);
+    CHECK(!models.find("missing.glb"));
+
+    const auto folder = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка моделей");
+    const auto imported = importModel(kModels + "BoomBox.glb", folder);
+    importModel(kModels + "BoomBox.glb", folder); // Importing again replaces the file.
+    CHECK(!loadModel(imported).parts.empty());
+    std::filesystem::remove(imported);
+    std::filesystem::remove(folder);
+}
+
+void writeFile(const std::filesystem::path& path, const std::string& content) {
+    std::ofstream(path, std::ios::binary) << content;
+}
+
+// A 2x2 image of one color.
+std::string bitmap(int red, int green, int blue) {
+    std::string file("BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\2\0\0\0\2\0\0\0\1\0\x18\0", 30);
+    file.resize(54, '\0');
+    for (int row = 0; row < 2; ++row) {
+        for (int column = 0; column < 2; ++column) {
+            file += {static_cast<char>(blue), static_cast<char>(green), static_cast<char>(red)};
+        }
+        file += std::string(2, '\0');
+    }
+    return file;
+}
+
+void texturesAreFoundByName() {
+    const auto folder = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка OBJ");
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder / "source" / "maps");
+    const auto source = folder / "source";
+    // One material names a file on its author's computer, the other only shares its name with files.
+    writeFile(source / "house.obj",
+              "mtllib house.mtl\nv 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+              "usemtl Wall\nf 1/1 2/2 3/3 4/4\nusemtl Roof\nf 1/1 2/2 3/3\n");
+    writeFile(source / "house.mtl", "newmtl Wall\nKd 0.5 0.5 0.5\nmap_Kd C:\\work\\Wall_BaseColor.bmp\nnewmtl Roof\nKd 1 1 1\n");
+    writeFile(source / "maps" / "Wall_BaseColor.bmp", bitmap(200, 10, 10));
+    writeFile(source / "maps" / "Wall_Roughness_2k.bmp", bitmap(60, 60, 60));
+    writeFile(source / "maps" / "Wall_Normal.bmp", bitmap(128, 128, 255));
+    writeFile(source / "maps" / "house_Roof_Color.bmp", bitmap(10, 200, 10));
+    writeFile(source / "maps" / "Fence_Color.bmp", bitmap(1, 1, 1));
+
+    const auto check = [](const Model& model) {
+        CHECK(model.parts.size() == 2 && near(model.size.x, 4.0f, 1e-4f) && near(model.size.y, 2.0f, 1e-4f));
+        const auto pixel = [&model](const std::optional<std::uint32_t>& texture, std::size_t channel) {
+            return texture ? static_cast<int>(model.textures.at(*texture).pixels.at(channel)) : -1;
+        };
+        for (const ModelPart& part : model.parts) {
+            const bool wall = part.mesh.indices.size() == 6;
+            CHECK(pixel(part.material.baseColorTexture, wall ? 0 : 1) == 200);
+            CHECK(part.material.baseColor == glm::vec4(1.0f));
+            CHECK(part.material.normalTexture.has_value() == wall);
+            CHECK(pixel(part.material.metallicRoughnessTexture, 1) == (wall ? 60 : -1));
+            CHECK(part.material.metallic == 0.0f);
+        }
+        // The first corner of the wall is at the bottom left of the texture.
+        for (const Vertex& vertex : model.parts[0].mesh.vertices) {
+            CHECK((vertex.position.y < 0.0f) == (vertex.uv.y > 0.5f));
+        }
+    };
+    check(loadModel(source / "house.obj"));
+    // The copy has to work without the original.
+    const auto imported = importModel(source / "house.obj", folder / "models");
+    std::filesystem::remove_all(source);
+    check(loadModel(imported));
+    std::filesystem::remove_all(folder);
+}
+
+void modelsTakePartInTheGame() {
+    ModelLibrary models;
+    Scene scene = makeEmptyScene();
+    Entity entity;
+    entity.shape = Shape::Model;
+    entity.model = kModels + "Lantern.glb";
+    entity.size = models.load(entity.model).size;
+    const float height = entity.size.y;
+    entity.position = {0, height * 0.5f + 0.5f, 0};
+    entity.dynamic = true;
+    scene.add(entity);
+    entity.position.x = 100;
+    entity.dynamic = false;
+    const auto fixed = scene.add(entity);
+    entity.model = "missing.glb"; // Behaves as a box.
+    entity.position.x = 200;
+    scene.add(entity);
+
+    SceneRuntime game(scene, models);
+    for (int i = 0; i < 240; ++i) {
+        game.update(1.0 / 60.0);
+    }
+    CHECK(near(game.transform(1).position.y, height * 0.5f, 0.05f)); // Stands on the floor.
+    CHECK(game.transform(2).position.x == 100.0f);
+
+    // The lamp hangs from an arm, so a corner of the box around it is empty.
+    const glm::vec3 above = glm::vec3(100, height + 5, 0);
+    const auto hit = raycast(scene, models, above, {0, -1, 0});
+    CHECK(hit && hit->entity == fixed);
+    const glm::vec3 corner = above + glm::vec3(entity.size.x, 0, entity.size.z) * 0.49f;
+    CHECK(raycast(scene, models, corner, {0, -1, 0})->entity != fixed);
+
+    const glm::vec3 before = entity.size;
+    resize(entity, {before.x, before.y * 2.0f, before.z});
+    CHECK(glm::distance(entity.size, before * 2.0f) < 1e-3f);
+}
+
 } // namespace
 
 int main() {
+    oldScenesKeepTheirSun();
+    sunFollowsTheTime();
+    modelsAreLoaded();
+    texturesAreFoundByName();
+    modelsTakePartInTheGame();
     historyUndoesAndRedoes();
     sceneSurvivesSaving();
     badSceneFilesAreRejected();

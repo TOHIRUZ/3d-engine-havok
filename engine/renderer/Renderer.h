@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Model.h"
 #include "renderer/Mesh.h"
 #include "scene/Camera.h"
 #include "scene/Material.h"
@@ -16,6 +17,29 @@ struct MeshHandle {
     std::uint32_t index = 0;
 };
 
+struct TextureHandle {
+    std::uint32_t index = 0; // Zero stands for "no texture".
+};
+
+// Everything the shaders know about a surface. Factors multiply the textures.
+struct Surface {
+    glm::vec4 baseColor{1.0f}; // Linear, with opacity.
+    float roughness = 1.0f;
+    float metallic = 0.0f;
+    glm::vec3 emissive{0.0f};
+    float normalScale = 1.0f;
+    float occlusionStrength = 1.0f;
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    float alphaCutoff = 0.5f;
+    bool doubleSided = false;
+    bool grid = false;
+    TextureHandle baseColorTexture;
+    TextureHandle normalTexture;
+    TextureHandle metallicRoughnessTexture;
+    TextureHandle emissiveTexture;
+    TextureHandle occlusionTexture;
+};
+
 // Part of the window in pixels, from the top left corner. Zero size means the whole window.
 struct ViewRect {
     int x = 0;
@@ -29,7 +53,7 @@ struct RendererConfig {
     bool vsync = true;
 };
 
-// Vulkan 1.3 renderer: sun shadows, then a multisampled HDR scene, then tone mapping.
+// Vulkan 1.3 renderer: sky light, shadow cascades, a multisampled HDR scene, then tone mapping.
 // No Vulkan type is exposed, so game and editor code stay independent of the graphics API.
 class Renderer {
 public:
@@ -37,9 +61,10 @@ public:
     ~Renderer();
 
     MeshHandle createMesh(const MeshData& data);
+    TextureHandle createTexture(const TextureData& texture);
 
     // Queues a mesh for the next render() call.
-    void draw(MeshHandle mesh, const glm::mat4& transform, const Material& material);
+    void draw(MeshHandle mesh, const glm::mat4& transform, const Surface& surface);
     // Starts a frame of the user interface. Dear ImGui calls are valid from here until render().
     void beginUi();
 

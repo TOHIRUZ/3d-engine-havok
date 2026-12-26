@@ -14,7 +14,7 @@ namespace engine {
 // game means destroying this object.
 class SceneRuntime {
 public:
-    explicit SceneRuntime(const Scene& scene);
+    SceneRuntime(const Scene& scene, ModelLibrary& models);
 
     // Advances the game by the time a frame took.
     void update(double frameTime);
@@ -28,9 +28,7 @@ public:
 private:
     struct Object {
         BodyId body;
-        Shape shape;
-        glm::vec3 size;
-        Material material;
+        Entity entity; // As it was at the start.
         BodyTransform previous;
         BodyTransform current;
     };

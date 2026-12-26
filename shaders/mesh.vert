@@ -4,11 +4,14 @@
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
+layout(location = 2) in vec2 inUv;
+layout(location = 3) in vec4 inTangent;
 
 layout(location = 0) out vec3 outWorldPosition;
 layout(location = 1) out vec3 outNormal;
-layout(location = 2) flat out vec4 outBaseColorRoughness;
-layout(location = 3) flat out vec2 outMetallicGrid;
+layout(location = 2) out vec4 outTangent;
+layout(location = 3) out vec2 outUv;
+layout(location = 4) flat out uint outInstance;
 
 void main() {
     Instance instance = instances[gl_InstanceIndex];
@@ -18,8 +21,11 @@ void main() {
     vec3 scaleSquared = vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2]));
 
     outWorldPosition = world.xyz;
-    outNormal = basis * (inNormal / scaleSquared);
-    outBaseColorRoughness = instance.baseColorRoughness;
-    outMetallicGrid = instance.metallicGrid.xy;
+    // Normalized here because interpolation weighs longer vectors more.
+    outNormal = normalize(basis * (inNormal / scaleSquared));
+    vec3 tangent = basis * inTangent.xyz;
+    outTangent = vec4(tangent / max(length(tangent), 1e-8), inTangent.w);
+    outUv = inUv;
+    outInstance = gl_InstanceIndex;
     gl_Position = frame.viewProjection * world;
 }

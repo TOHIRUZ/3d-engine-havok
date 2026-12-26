@@ -37,6 +37,7 @@ private:
     void drawDockSpace();
     void drawViewport(double frameTime);
     void drawObjectsPanel();
+    void drawModelMenu();
     void drawPropertiesPanel();
     void drawEnvironmentPanel();
     void drawDialogs();
@@ -48,6 +49,9 @@ private:
 
     // Editing.
     void addEntity(engine::Shape shape);
+    void addModel(const std::filesystem::path& path);
+    void placeInView(engine::Entity entity);
+    void importDroppedFiles();
     void duplicateSelected();
     void deleteSelected();
     void focusSelected();
@@ -68,6 +72,7 @@ private:
 
     engine::Window& window_;
     engine::Renderer& renderer_;
+    engine::ModelLibrary models_;
     engine::SceneRenderer sceneRenderer_;
 
     engine::Scene scene_;
@@ -92,6 +97,7 @@ private:
     Dialog requestedDialog_ = Dialog::None;
     std::function<void()> afterSaving_;
     std::vector<std::filesystem::path> sceneFiles_;
+    std::vector<std::filesystem::path> modelFiles_;
     std::string saveName_;
     std::string errorText_;
     std::string title_;

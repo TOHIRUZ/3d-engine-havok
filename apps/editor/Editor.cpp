@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 using namespace engine;
@@ -27,14 +28,23 @@ constexpr const char* kUnsavedDialog = "Несохранённые измене�
 constexpr const char* kErrorDialog = "Ошибка";
 
 const std::filesystem::path kSceneFolder = "scenes";
+const std::filesystem::path kModelFolder = "models";
 
 const char* displayName(Shape shape) {
     switch (shape) {
     case Shape::Box: return "Ящик";
     case Shape::Sphere: return "Шар";
     case Shape::Cylinder: return "Цилиндр";
+    case Shape::Model: return "Модель";
     }
     return "";
+}
+
+// How scenes refer to a model file. Forward slashes work on every system.
+std::string modelKey(const std::filesystem::path& path) {
+    std::string key = pathToUtf8(path);
+    std::replace(key.begin(), key.end(), '\\', '/');
+    return key;
 }
 
 // Colors are edited as they look on screen and stored as linear light.
@@ -58,7 +68,7 @@ void beginDialog(const char* name) {
 Editor::Editor(Window& window, Renderer& renderer)
     : window_(window),
       renderer_(renderer),
-      sceneRenderer_(renderer),
+      sceneRenderer_(renderer, models_),
       scene_(makeDemoScene()),
       savedScene_(scene_),
       history_(scene_),
@@ -75,6 +85,7 @@ void Editor::frame(double frameTime) {
     renderer_.beginUi();
     ImGuizmo::BeginFrame();
     handleShortcuts();
+    importDroppedFiles();
     drawMenuBar();
     drawDockSpace();
     ImGui::BeginDisabled(game_ != nullptr);
@@ -159,7 +170,7 @@ void Editor::updateTitle() {
 
 // --- Game ------------------------------------------------------------------------------------
 
-void Editor::startGame() { game_ = std::make_unique<SceneRuntime>(scene_); }
+void Editor::startGame() { game_ = std::make_unique<SceneRuntime>(scene_, models_); }
 void Editor::stopGame() { game_.reset(); }
 
 // --- Editing ---------------------------------------------------------------------------------
@@ -169,10 +180,53 @@ void Editor::addEntity(Shape shape) {
     entity.shape = shape;
     entity.name = std::string(displayName(shape)) + " " + std::to_string(scene_.nextId);
     entity.dynamic = true;
+    placeInView(std::move(entity));
+}
+
+void Editor::addModel(const std::filesystem::path& path) {
+    try {
+        Entity entity;
+        entity.shape = Shape::Model;
+        entity.model = modelKey(path);
+        entity.name = pathToUtf8(path.stem()) + " " + std::to_string(scene_.nextId);
+        entity.material.baseColor = glm::vec3(1.0f);
+        entity.size = models_.load(entity.model).size;
+        // Files made in other units than metres would come out as specks or giants.
+        const float largest = std::max({entity.size.x, entity.size.y, entity.size.z});
+        if (largest < 0.05f || largest > 200.0f) {
+            entity.size *= 2.0f / largest;
+        }
+        placeInView(std::move(entity));
+    } catch (const std::exception& error) {
+        showError(error);
+    }
+}
+
+void Editor::importDroppedFiles() {
+    const std::vector<std::filesystem::path> files = window_.takeDroppedFiles();
+    if (game_ || files.empty()) {
+        return;
+    }
+    try {
+        for (const std::filesystem::path& file : files) {
+            if (!isModelFile(file)) {
+                throw std::runtime_error("Не удалось добавить " + pathToUtf8(file.filename()) +
+                                         ": поддерживаются модели .fbx, .obj, .glb и .gltf.");
+            }
+            const std::filesystem::path imported = importModel(file, kModelFolder);
+            models_.forget(modelKey(imported)); // The file may have replaced an older one.
+            addModel(imported);
+        }
+    } catch (const std::exception& error) {
+        showError(error);
+    }
+}
+
+void Editor::placeInView(Entity entity) {
     // Stands on whatever is in the middle of the view, or floats in front of the camera.
     constexpr float kFarthest = 40.0f;
     const glm::vec3 direction = camera_.forward();
-    const auto hit = raycast(scene_, camera_.position, direction);
+    const auto hit = raycast(scene_, models_, camera_.position, direction);
     if (hit && hit->distance < kFarthest) {
         entity.position = camera_.position + direction * hit->distance + glm::vec3(0, entity.size.y * 0.5f, 0);
     } else {
@@ -333,6 +387,10 @@ void Editor::drawMenuBar() {
                 addEntity(shape);
             }
         }
+        if (ImGui::BeginMenu("Модель")) {
+            drawModelMenu();
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Вид")) {
@@ -442,7 +500,7 @@ void Editor::drawViewport(double frameTime) {
         const glm::vec3 direction =
             glm::normalize(camera_.forward() + camera_.right() * (ndc.x * tanHalfFov * size.x / size.y) +
                            camera_.up() * (ndc.y * tanHalfFov));
-        const auto hit = raycast(scene_, camera_.position, direction);
+        const auto hit = raycast(scene_, models_, camera_.position, direction);
         select(hit ? hit->entity : 0);
     }
 
@@ -531,6 +589,7 @@ void Editor::drawSelectionOutline(const ImVec2& position, const ImVec2& size) {
     constexpr glm::vec3 x(1, 0, 0), y(0, 1, 0), z(0, 0, 1);
     switch (entity->shape) {
     case Shape::Box:
+    case Shape::Model:
         for (int axis = 0; axis < 3; ++axis) {
             for (int corner = 0; corner < 4; ++corner) {
                 glm::vec3 from;
@@ -574,6 +633,17 @@ void Editor::drawObjectsPanel() {
             addEntity(shape);
         }
     }
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize("+ Модель").x + ImGui::GetStyle().FramePadding.x * 2.0f) {
+        ImGui::NewLine();
+    }
+    if (ImGui::Button("+ Модель")) {
+        ImGui::OpenPopup("models");
+    }
+    if (ImGui::BeginPopup("models")) {
+        drawModelMenu();
+        ImGui::EndPopup();
+    }
     ImGui::Separator();
     ImGui::BeginChild("list");
     ImGuiListClipper clipper;
@@ -597,6 +667,30 @@ void Editor::drawObjectsPanel() {
     ImGui::End();
 }
 
+void Editor::drawModelMenu() {
+    if (ImGui::IsWindowAppearing()) {
+        modelFiles_.clear();
+        std::error_code ignored; // A missing folder simply means that there are no models yet.
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(kModelFolder, ignored)) {
+            if (isModelFile(entry.path())) {
+                modelFiles_.push_back(entry.path());
+            }
+        }
+        std::sort(modelFiles_.begin(), modelFiles_.end());
+    }
+    for (const std::filesystem::path& file : modelFiles_) {
+        ImGui::PushID(&file);
+        if (ImGui::MenuItem(pathToUtf8(file.stem()).c_str())) {
+            addModel(file);
+        }
+        ImGui::PopID();
+    }
+    if (!modelFiles_.empty()) {
+        ImGui::Separator();
+    }
+    ImGui::TextDisabled("Свои модели .fbx, .obj, .glb и .gltf перетащите в окно");
+}
+
 void Editor::drawPropertiesPanel() {
     ImGui::Begin(kPropertiesPanel);
     Entity* entity = scene_.find(selected_);
@@ -608,7 +702,14 @@ void Editor::drawPropertiesPanel() {
     ImGui::PushID(static_cast<int>(entity->id));
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
     ImGui::InputText("Имя", &entity->name);
-    ImGui::Text("Форма: %s", displayName(entity->shape));
+    if (entity->shape == Shape::Model) {
+        ImGui::TextWrapped("Модель: %s", entity->model.c_str());
+        if (!models_.find(entity->model)) {
+            ImGui::TextWrapped("Файл не найден или повреждён, вместо него показан ящик.");
+        }
+    } else {
+        ImGui::Text("Форма: %s", displayName(entity->shape));
+    }
 
     ImGui::SeparatorText("Положение");
     ImGui::DragFloat3("Место, м", glm::value_ptr(entity->position), 0.05f, 0, 0, "%.2f");
@@ -628,10 +729,14 @@ void Editor::drawPropertiesPanel() {
 
     ImGui::SeparatorText("Материал");
     Material& material = entity->material;
-    editColor("Цвет", material.baseColor);
-    ImGui::SliderFloat("Шероховатость", &material.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SliderFloat("Металл", &material.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::Checkbox("Сетка 1 м", &material.grid);
+    if (entity->shape == Shape::Model) {
+        editColor("Оттенок", material.baseColor);
+    } else {
+        editColor("Цвет", material.baseColor);
+        ImGui::SliderFloat("Шероховатость", &material.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Металл", &material.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::Checkbox("Сетка 1 м", &material.grid);
+    }
 
     ImGui::SeparatorText("Физика");
     ImGui::Checkbox("Падает и двигается", &entity->dynamic);
@@ -660,11 +765,18 @@ void Editor::drawPropertiesPanel() {
 void Editor::drawEnvironmentPanel() {
     ImGui::Begin(kEnvironmentPanel);
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
-    ImGui::SeparatorText("Солнце");
-    ImGui::SliderFloat("Высота, °", &scene_.sun.elevation, 1.0f, 90.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SliderFloat("Направление, °", &scene_.sun.azimuth, -180.0f, 180.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SeparatorText("Время и солнце");
+    char clock[16];
+    const int minutes = static_cast<int>(std::lround(scene_.sun.time * 60.0f));
+    std::snprintf(clock, sizeof(clock), "%02d:%02d", minutes / 60, minutes % 60);
+    ImGui::SliderFloat("Время суток", &scene_.sun.time, 0.0f, 24.0f, clock,
+                       ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput);
+    ImGui::SliderFloat("Направление, °", &scene_.sun.heading, -180.0f, 180.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SliderFloat("Яркость", &scene_.sun.intensity, 0.0f, 15.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
     editColor("Цвет", scene_.sun.color);
+    ImGui::SeparatorText("Воздух");
+    ImGui::SliderFloat("Видимость, м", &scene_.visibility, 50.0f, 50000.0f, "%.0f",
+                       ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
     ImGui::SeparatorText("Камера");
     ImGui::SliderFloat("Экспозиция", &scene_.exposure, 0.05f, 3.0f, "%.2f",
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);

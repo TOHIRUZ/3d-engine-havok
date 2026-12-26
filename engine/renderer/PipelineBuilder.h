@@ -15,7 +15,9 @@ struct PipelineDesc {
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     int vertexAttributes = 0; // How many engine::Vertex members the shader reads, in order.
-    VkCullModeFlags cullMode = VK_CULL_MODE_NONE;
+    bool dynamicCullMode = false; // Otherwise nothing is culled.
+    bool blend = false;           // Ordinary alpha blending.
+    bool alphaToCoverage = false;
     bool depthWrite = false;
     VkCompareOp depthCompare = VK_COMPARE_OP_ALWAYS;
     float depthBiasConstant = 0.0f;
@@ -24,5 +26,6 @@ struct PipelineDesc {
 
 // Viewport and scissor are dynamic.
 VkPipeline createPipeline(VkDevice device, const PipelineDesc& desc);
+VkPipeline createComputePipeline(VkDevice device, VkPipelineLayout layout, std::span<const std::uint32_t> shader);
 
 } // namespace engine
