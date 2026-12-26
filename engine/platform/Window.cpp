@@ -125,8 +125,9 @@ void Window::captureCursor(bool capture) {
     if (glfwRawMouseMotionSupported()) {
         glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, capture ? GLFW_TRUE : GLFW_FALSE);
     }
-    // The cursor jumps when its mode changes.
+    // The cursor jumps when its mode changes, and what it did before that was not looking around.
     ignoreNextMouseDelta_ = true;
+    mouseDelta_ = glm::vec2(0.0f);
 }
 
 glm::ivec2 Window::framebufferSize() const {
