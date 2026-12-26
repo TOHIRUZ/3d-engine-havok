@@ -9,5 +9,5 @@ layout(push_constant) uniform Push {
 } push;
 
 void main() {
-    gl_Position = frame.shadowViewProjections[push.cascade] * instances[gl_InstanceIndex].model * vec4(inPosition, 1.0);
+    gl_Position = frame.shadowViewProjections[push.cascade] * instances[INSTANCE_INDEX].model * vec4(inPosition, 1.0);
 }

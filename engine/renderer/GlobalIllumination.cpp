@@ -12,7 +12,7 @@ namespace engine {
 namespace {
 
 // Must match shaders/voxels.glsl.
-constexpr std::uint32_t kResolution = 128;
+constexpr std::uint32_t kResolution = GlobalIllumination::kResolution;
 constexpr std::uint32_t kLevels = 4;
 constexpr float kFinestVoxel = 0.25f; // Metres.
 

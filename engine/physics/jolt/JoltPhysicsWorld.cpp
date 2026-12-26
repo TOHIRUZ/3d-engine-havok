@@ -9,10 +9,14 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -129,6 +133,16 @@ JPH::Ref<JPH::Shape> createShape(const PhysicsShape& shape, float density) {
         settings.SetEmbedded();
         return unwrap(settings.Create());
     }
+    if (const auto* field = std::get_if<HeightFieldShape>(&shape)) {
+        if (field->heights.size() != std::size_t{field->samplesPerSide} * field->samplesPerSide) {
+            throw std::invalid_argument("A height field needs a square number of heights");
+        }
+        const float offset = -static_cast<float>(field->samplesPerSide - 1) * 0.5f * field->spacing;
+        JPH::HeightFieldShapeSettings settings(field->heights.data(), JPH::Vec3(offset, 0.0f, offset),
+                                               JPH::Vec3(field->spacing, 1.0f, field->spacing), field->samplesPerSide);
+        settings.SetEmbedded();
+        return unwrap(settings.Create());
+    }
     if (const auto* cylinder = std::get_if<CylinderShape>(&shape)) {
         const float convexRadius =
             std::min(JPH::cDefaultConvexRadius, std::min(cylinder->halfHeight, cylinder->radius) * 0.5f);
@@ -141,6 +155,61 @@ JPH::Ref<JPH::Shape> createShape(const PhysicsShape& shape, float density) {
     result->SetDensity(density);
     return result.GetPtr();
 }
+
+class JoltWalker final : public Walker {
+public:
+    JoltWalker(JPH::PhysicsSystem& system, JPH::TempAllocator& allocator, const glm::vec3& feet)
+        : system_(system), allocator_(allocator) {
+        // The origin of the shape is at the feet.
+        JPH::Ref<JPH::Shape> capsule = new JPH::CapsuleShape(kHeight * 0.5f - kRadius, kRadius);
+        JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings();
+        settings->mShape =
+            new JPH::RotatedTranslatedShape(JPH::Vec3(0, kHeight * 0.5f, 0), JPH::Quat::sIdentity(), capsule);
+        settings->mMaxSlopeAngle = JPH::DegreesToRadians(48.0f);
+        settings->mMass = 80.0f;
+        settings->mMaxStrength = 400.0f;
+        settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -kRadius);
+        character_ = new JPH::CharacterVirtual(settings, toJolt(feet), JPH::Quat::sIdentity(), &system);
+    }
+
+    void step(float deltaTime, const glm::vec2& velocity, bool jump, float waterLevel) override {
+        character_->UpdateGroundVelocity();
+        const JPH::Vec3 wanted(velocity.x, 0, velocity.y);
+        const float before = character_->GetLinearVelocity().GetY();
+        const float depth = waterLevel - kFloatingDepth - position().y;
+        JPH::Vec3 next = wanted;
+        if (depth > 0.0f) {
+            next.SetY(std::min(depth * 4.0f, 2.0f) + (jump ? 2.0f : 0.0f));
+        } else if (onGround() && before < 0.1f + character_->GetGroundVelocity().GetY()) {
+            next += character_->GetGroundVelocity();
+            if (jump) {
+                next.SetY(next.GetY() + 5.0f);
+            }
+        } else {
+            next.SetY(before);
+        }
+        next += system_.GetGravity() * deltaTime;
+        character_->SetLinearVelocity(character_->CancelVelocityTowardsSteepSlopes(next));
+
+        JPH::CharacterVirtual::ExtendedUpdateSettings settings;
+        settings.mWalkStairsStepUp = JPH::Vec3(0, 0.45f, 0);
+        character_->ExtendedUpdate(deltaTime, system_.GetGravity(), settings,
+                                   system_.GetDefaultBroadPhaseLayerFilter(Layers::Moving),
+                                   system_.GetDefaultLayerFilter(Layers::Moving), {}, {}, allocator_);
+    }
+
+    glm::vec3 position() const override { return fromJolt(JPH::Vec3(character_->GetPosition())); }
+    bool onGround() const override {
+        return character_->GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround;
+    }
+
+private:
+    static constexpr float kFloatingDepth = 1.3f; // Up to the shoulders.
+
+    JPH::PhysicsSystem& system_;
+    JPH::TempAllocator& allocator_;
+    JPH::Ref<JPH::CharacterVirtual> character_;
+};
 
 class JoltPhysicsWorld final : public PhysicsWorld {
 public:
@@ -163,8 +232,9 @@ public:
 
     BodyId createBody(const BodyDesc& desc) override {
         const bool isStatic = desc.motion == BodyMotion::Static;
-        if (!isStatic && std::holds_alternative<TriangleMeshShape>(desc.shape)) {
-            throw std::invalid_argument("Triangle meshes can only be static");
+        if (!isStatic && (std::holds_alternative<TriangleMeshShape>(desc.shape) ||
+                          std::holds_alternative<HeightFieldShape>(desc.shape))) {
+            throw std::invalid_argument("Triangle meshes and height fields can only be static");
         }
         JPH::BodyCreationSettings settings(createShape(desc.shape, desc.density), toJolt(desc.position),
                                            toJolt(glm::normalize(desc.rotation)),
@@ -185,6 +255,10 @@ public:
     }
 
     void destroyBody(BodyId body) override { removeBody(JPH::BodyID(body.value)); }
+
+    std::unique_ptr<Walker> createWalker(const glm::vec3& feet) override {
+        return std::make_unique<JoltWalker>(system_, tempAllocator_, feet);
+    }
 
     void step(float deltaTime) override {
         const JPH::EPhysicsUpdateError error = system_.Update(deltaTime, 1, &tempAllocator_, &jobs_);

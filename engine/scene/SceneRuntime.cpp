@@ -9,6 +9,8 @@
 namespace engine {
 namespace {
 
+constexpr float kEyeHeight = 1.68f;
+
 PhysicsShape physicsShape(const Entity& entity, ModelLibrary& models) {
     const auto scaled = [&entity](std::vector<glm::vec3> points) {
         for (glm::vec3& point : points) {
@@ -51,8 +53,37 @@ BodyId createBody(PhysicsWorld& physics, BodyDesc desc, const Entity& entity) {
 SceneRuntime::SceneRuntime(const Scene& scene, ModelLibrary& models) {
     PhysicsConfig config;
     // Leaves room for objects that appear during the game.
-    config.maxBodies = std::max(config.maxBodies, static_cast<std::uint32_t>(scene.entities.size()) + 4096);
+    const std::size_t plants = scene.landscape.plants ? scene.landscape.plants->size() : 0;
+    config.maxBodies =
+        std::max(config.maxBodies, static_cast<std::uint32_t>(scene.entities.size() + plants) + 4096);
     physics_ = createPhysicsWorld(config);
+    terrain_ = scene.landscape.terrain;
+    if (scene.landscape.sea) {
+        waterLevel_ = scene.landscape.seaLevel;
+    }
+    if (const auto& terrain = scene.landscape.terrain) {
+        BodyDesc ground;
+        ground.shape = HeightFieldShape{terrain->heights, Terrain::kSamples, terrain->spacing};
+        ground.motion = BodyMotion::Static;
+        ground.friction = 0.8f;
+        physics_->createBody(ground);
+    }
+    for (std::size_t i = 0; i < plants; ++i) {
+        const Plant& plant = (*scene.landscape.plants)[i];
+        BodyDesc obstacle;
+        obstacle.motion = BodyMotion::Static;
+        obstacle.position = plant.position;
+        if (plant.kind == PlantKind::Rock) {
+            obstacle.shape = SphereShape{plant.scale * 0.75f};
+        } else if (plant.kind != PlantKind::Bush) {
+            constexpr float kHalfHeight = 3.0f; // Only the trunk stops things.
+            obstacle.shape = CylinderShape{kHalfHeight * plant.scale, 0.24f * plant.scale};
+            obstacle.position.y += kHalfHeight * plant.scale;
+        } else {
+            continue;
+        }
+        physics_->createBody(obstacle);
+    }
     for (const Entity& entity : scene.entities) {
         BodyDesc desc;
         desc.shape = physicsShape(entity, models);
@@ -71,11 +102,34 @@ void SceneRuntime::update(double frameTime) {
     const int steps = timestep_.advance(frameTime);
     for (int i = 0; i < steps; ++i) {
         physics_->step(timestep_.step());
+        if (walker_) {
+            previousFeet_ = walker_->position();
+            walker_->step(timestep_.step(), walkVelocity_, std::exchange(jump_, false), waterLevel_);
+        }
         for (Object& object : objects_) {
             object.previous = object.current;
             object.current = physics_->transform(object.body);
         }
     }
+}
+
+void SceneRuntime::startWalking(const glm::vec3& eyes) {
+    glm::vec3 feet = eyes - glm::vec3(0, kEyeHeight, 0);
+    if (terrain_) {
+        feet.y = std::max(feet.y, terrain_->height(feet.x, feet.z) + 0.1f);
+    }
+    walker_ = physics_->createWalker(feet);
+    previousFeet_ = feet;
+}
+
+void SceneRuntime::walk(const glm::vec2& velocity, bool jump) {
+    walkVelocity_ = velocity;
+    jump_ |= jump;
+}
+
+glm::vec3 SceneRuntime::eyePosition() const {
+    const glm::vec3 feet = walker_ ? glm::mix(previousFeet_, walker_->position(), timestep_.alpha()) : previousFeet_;
+    return feet + glm::vec3(0, kEyeHeight, 0);
 }
 
 void SceneRuntime::shootBall(const glm::vec3& origin, const glm::vec3& direction) {

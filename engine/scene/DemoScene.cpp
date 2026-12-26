@@ -25,12 +25,58 @@ Scene makeEmptyScene() {
     return scene;
 }
 
-Camera makeStartCamera() {
+namespace {
+
+// Where the land begins when coming from the sea in the south.
+glm::vec3 findBeach(const Landscape& landscape) {
+    const Terrain& terrain = *landscape.terrain;
+    float z = terrain.halfSize();
+    while (z > 0.0f && terrain.height(0.0f, z) < landscape.seaLevel + 1.0f) {
+        z -= 1.0f;
+    }
+    return {0.0f, terrain.height(0.0f, z), z};
+}
+
+} // namespace
+
+Camera makeStartCamera(const Scene& scene) {
     Camera camera;
     camera.position = {3.0f, 6.0f, 20.0f};
     camera.yaw = glm::radians(6.0f);
     camera.pitch = glm::radians(-11.0f);
+    if (scene.landscape.terrain && scene.landscape.sea) {
+        camera.position = findBeach(scene.landscape) + glm::vec3(6.0f, 6.5f, 14.0f);
+        camera.pitch = glm::radians(-3.0f);
+    } else if (scene.landscape.terrain) {
+        camera.position.y += scene.landscape.terrain->height(camera.position.x, camera.position.z);
+    }
     return camera;
+}
+
+Scene makeIslandScene(std::uint32_t seed) {
+    Scene scene;
+    scene.landscape.sea = true;
+    setTerrain(scene.landscape, makeIsland(seed));
+    scene.visibility = 3500.0f;
+    scene.sun.time = 9.5f;
+    scene.sun.heading = 25.0f;
+
+    // Cargo washed ashore, to have something to shoot at.
+    const glm::vec3 beach = findBeach(scene.landscape);
+    const glm::vec3 colors[] = {{0.45f, 0.27f, 0.13f}, {0.14f, 0.3f, 0.42f}, {0.52f, 0.12f, 0.08f}};
+    for (int i = 0; i < 18; ++i) {
+        const auto column = static_cast<float>(i % 6);
+        const auto level = static_cast<float>(i / 6);
+        const float x = beach.x - 7.0f + column * 1.25f;
+        const float z = beach.z - 9.0f - 0.3f * level;
+        Entity crate = makeEntity("Ящик " + std::to_string(i + 1), Shape::Box, glm::vec3(1.1f),
+                                  {x, scene.landscape.terrain->height(x, z) + 0.8f + level * 1.15f, z},
+                                  {colors[(i * 7 + i / 6) % 3], 0.7f});
+        crate.dynamic = true;
+        crate.density = 350;
+        scene.add(crate);
+    }
+    return scene;
 }
 
 Scene makeDemoScene() {

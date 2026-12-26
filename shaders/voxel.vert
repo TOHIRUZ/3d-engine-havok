@@ -17,12 +17,12 @@ layout(push_constant) uniform Push {
 // Looks at the renewed voxel grid along one axis.
 void main() {
     vec4 grid = frame.voxelGrids[frame.voxelUpdate.x];
-    vec4 world = instances[gl_InstanceIndex].model * vec4(inPosition, 1.0);
+    vec4 world = instances[INSTANCE_INDEX].model * vec4(inPosition, 1.0);
     vec3 local = (world.xyz - grid.xyz) / (grid.w * 128.0);
     vec3 turned = push.axis == 0u ? local.yzx : push.axis == 1u ? local.zxy : local.xyz;
     outWorldPosition = world.xyz;
     outUv = inUv;
-    outInstance = gl_InstanceIndex;
+    outInstance = INSTANCE_INDEX;
     outAxis = push.axis;
     gl_Position = vec4(turned.xy * 2.0 - 1.0, turned.z, 1.0);
 }

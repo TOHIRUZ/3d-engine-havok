@@ -22,6 +22,11 @@ struct Camera {
     glm::mat4 projection(float aspect) const;
 };
 
+// Turns the camera with the movement of the mouse.
+void lookAround(Camera& camera, const Window& window);
+// Speed along X and Z of someone who walks with WASD and runs with Shift.
+glm::vec2 walkingVelocity(const Camera& camera, const Window& window);
+
 // Editor-style flight: hold the right mouse button to look, WASD to move, Q/E for down/up,
 // Shift to go faster, wheel to change the speed.
 class FlyCameraController {

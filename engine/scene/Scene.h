@@ -2,11 +2,14 @@
 
 #include "assets/ModelLibrary.h"
 #include "scene/Material.h"
+#include "world/Terrain.h"
+#include "world/Vegetation.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,8 +48,29 @@ struct Sun {
 // Unit vector towards the sun; it points below the horizon at night.
 glm::vec3 directionToSun(const Sun& sun);
 
+// The ground, plants and sea. Change it with the functions below, which keep the plants on the
+// ground. Terrain and plants are shared between copies of a scene, which keeps undo cheap.
+struct Landscape {
+    std::shared_ptr<const Terrain> terrain; // Null when the scene has no landscape.
+    std::shared_ptr<const std::vector<Plant>> plants;
+    bool sea = false;
+    float seaLevel = 0.0f;
+    float grass = 1.0f; // From 0 to 1, like the density of the plants.
+    float plantDensity = 0.7f;
+
+    bool operator==(const Landscape& other) const {
+        const bool sameTerrain = terrain == other.terrain || (terrain && other.terrain && *terrain == *other.terrain);
+        return sameTerrain && sea == other.sea && seaLevel == other.seaLevel && grass == other.grass &&
+               plantDensity == other.plantDensity;
+    }
+};
+void setTerrain(Landscape& landscape, Terrain terrain);
+// Spreads the plants again, after a change of the ground, the sea level or the density.
+void growPlants(Landscape& landscape);
+
 struct Scene {
     std::vector<Entity> entities;
+    Landscape landscape;
     Sun sun;
     float visibility = 2000.0f; // Metres after which haze hides nearly everything.
     float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
@@ -59,7 +83,7 @@ struct Scene {
 
     // Compares the content; nextId is bookkeeping.
     bool operator==(const Scene& other) const {
-        return entities == other.entities && sun == other.sun && visibility == other.visibility &&
+        return entities == other.entities && landscape == other.landscape && sun == other.sun && visibility == other.visibility &&
                exposure == other.exposure;
     }
 };
@@ -71,11 +95,11 @@ glm::mat4 transformMatrix(const Entity& entity);
 void resize(Entity& entity, const glm::vec3& size);
 
 struct SceneHit {
-    std::uint32_t entity = 0;
+    std::uint32_t entity = 0; // Zero for the ground.
     float distance = 0.0f;
 };
 
-// Nearest entity along the ray. The direction must be normalized.
+// Nearest entity or ground along the ray. The direction must be normalized.
 std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
                                 const glm::vec3& direction);
 

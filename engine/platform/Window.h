@@ -11,7 +11,7 @@ struct GLFWwindow;
 
 namespace engine {
 
-enum class Key { W, A, S, D, Q, E, R, Space, Shift, Escape, Count };
+enum class Key { W, A, S, D, Q, E, R, F, Space, Shift, Escape, Count };
 enum class MouseButton { Left, Right, Count };
 
 // The application window together with its keyboard and mouse state.

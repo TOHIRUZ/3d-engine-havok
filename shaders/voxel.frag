@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "textures.glsl"
+#include "ground.glsl"
 
 layout(set = 2, binding = 0, r32ui) uniform uimage3D voxelColor;
 layout(set = 2, binding = 1, r32ui) uniform uimage3D voxelNormal;
@@ -34,6 +35,11 @@ void main() {
         return;
     }
 
+    normal /= len;
+    if ((instance.more.y & FLAG_TERRAIN) != 0u) {
+        base.rgb = groundAt(inWorldPosition, abs(normal.y)).color;
+    }
+
     // The largest value wins, so the result does not depend on the drawing order. Lamps come first.
     vec3 color = base.rgb * (1.0 - 0.4 * metallic);
     uint brightness = 0u;
@@ -46,7 +52,6 @@ void main() {
     imageAtomicMax(voxelColor, voxel, brightness << 24 | channels.r << 16 | channels.g << 8 | max(channels.b, 1u));
 
     // Both sides of a surface may be lit, so opposite normals count as the same.
-    normal /= len;
     normal *= dominant == 0u ? sign(normal.x) : dominant == 1u ? sign(normal.y) : sign(normal.z);
     uvec3 bits = uvec3((normal * 0.5 + 0.5) * 1023.0 + 0.5);
     imageAtomicMax(voxelNormal, voxel, bits.x << 20 | bits.y << 10 | bits.z);

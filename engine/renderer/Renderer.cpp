@@ -15,6 +15,8 @@
 
 #include "shaders/depth_vert.h"
 #include "shaders/fullscreen_vert.h"
+#include "shaders/grass_frag.h"
+#include "shaders/grass_vert.h"
 #include "shaders/mesh_frag.h"
 #include "shaders/mesh_vert.h"
 #include "shaders/shadow_mask_frag.h"
@@ -22,6 +24,8 @@
 #include "shaders/shadow_vert.h"
 #include "shaders/sky_frag.h"
 #include "shaders/tonemap_frag.h"
+#include "shaders/water_frag.h"
+#include "shaders/water_vert.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -39,7 +43,7 @@ constexpr std::uint32_t kFramesInFlight = 2;
 constexpr std::uint32_t kShadowMapSize = 2048;
 constexpr std::uint32_t kCascades = 4;
 // Distance from the camera that each shadow cascade reaches, in metres.
-constexpr std::array<float, kCascades> kCascadeEnds{9.0f, 28.0f, 85.0f, 260.0f};
+constexpr std::array<float, kCascades> kCascadeEnds{10.0f, 34.0f, 110.0f, 380.0f};
 constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkSampleCountFlagBits kSamples = VK_SAMPLE_COUNT_4_BIT;
@@ -65,6 +69,8 @@ struct FrameUniforms {
     glm::mat4 previousViewProjection;
     glm::vec4 viewRect;
     glm::uvec4 frameIndex;
+    glm::vec4 terrain;
+    glm::vec4 time;
 };
 
 struct InstanceData {
@@ -73,8 +79,13 @@ struct InstanceData {
     glm::vec4 emissiveNormalScale;
     glm::vec4 surface; // Roughness, metallic, occlusion strength, alpha cutoff.
     glm::uvec4 textures; // Base color, normal, metallic-roughness, emissive.
-    glm::uvec4 more;     // Occlusion texture, grid flag, alpha mode.
+    glm::uvec4 more;     // Occlusion texture, flags, alpha mode.
 };
+
+// The FLAG_ constants of shaders/common.glsl.
+constexpr std::uint32_t kGridFlag = 1;
+constexpr std::uint32_t kTerrainFlag = 2;
+constexpr std::uint32_t kFoliageFlag = 4;
 
 // One queued draw() call.
 struct DrawItem {
@@ -85,14 +96,39 @@ struct DrawItem {
     InstanceData instance;
 };
 
-// Neighbouring items that one instanced draw call can cover.
+// Items that one instanced draw call can cover.
 struct Batch {
     std::uint32_t mesh = 0;
     AlphaMode alphaMode = AlphaMode::Opaque;
     bool doubleSided = false;
-    std::uint32_t firstInstance = 0;
+    std::uint32_t firstInstance = 0; // In the list of visible instances.
     std::uint32_t count = 0;
 };
+
+// The passes that draw the scene, each with its own selection of what is in sight.
+constexpr std::uint32_t kCameraPass = kCascades;
+constexpr std::uint32_t kVoxelPass = kCascades + 1;
+constexpr std::uint32_t kPasses = kCascades + 2;
+
+// Planes that point inwards; a sphere entirely behind one of them is out of sight.
+using Volume = std::array<glm::vec4, 6>;
+
+// The part of space that a matrix maps between the left, right, top and bottom of the image.
+Volume sidesOf(const glm::mat4& viewProjection) {
+    const glm::mat4 rows = glm::transpose(viewProjection);
+    Volume planes{rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1]};
+    planes[4] = planes[5] = glm::vec4(0, 0, 0, 1); // Everything is in front of these.
+    for (int i = 0; i < 4; ++i) {
+        planes[static_cast<std::size_t>(i)] /= glm::length(glm::vec3(planes[static_cast<std::size_t>(i)]));
+    }
+    return planes;
+}
+
+bool inSight(const Volume& volume, const glm::vec4& sphere) {
+    return std::all_of(volume.begin(), volume.end(), [&sphere](const glm::vec4& plane) {
+        return glm::dot(plane, glm::vec4(glm::vec3(sphere), 1.0f)) >= -sphere.w;
+    });
+}
 
 struct TonemapPush {
     float exposure;
@@ -103,6 +139,7 @@ struct GpuMesh {
     Buffer vertices;
     Buffer indices;
     std::uint32_t indexCount = 0;
+    glm::vec4 bounds{0.0f}; // Center and radius.
 };
 
 struct FrameData {
@@ -112,6 +149,7 @@ struct FrameData {
     VkSemaphore imageAvailable = VK_NULL_HANDLE;
     Buffer uniforms;
     Buffer instances;
+    Buffer visible; // Indices of instances, for every pass.
     VkDescriptorSet descriptors = VK_NULL_HANDLE;
 };
 
@@ -193,7 +231,7 @@ ShadowCascade fitCascade(const Camera& camera, float aspect, float from, float t
     center = glm::floor(center / texel) * texel;
 
     // Includes tall objects between the view and the light.
-    constexpr float kCasterDistance = 300.0f;
+    constexpr float kCasterDistance = 500.0f;
     const glm::mat4 projection =
         glm::orthoRH_ZO(center.x - radius, center.x + radius, center.y - radius, center.y + radius,
                         -center.z - radius - kCasterDistance, -center.z + radius);
@@ -226,6 +264,7 @@ public:
         }
         createRenderTargets();
         createFrames();
+        setTerrainHeights({}, 0, 1.0f);
         writeTargetDescriptors();
         createPipelines();
         ui_ = std::make_unique<UiLayer>(window_, device_, swapchain_.image_format,
@@ -243,7 +282,8 @@ public:
         }
         fog_.reset();
         for (const VkPipeline pipeline : {depthPipeline_, shadowPipeline_, shadowMaskPipeline_, meshPipeline_,
-                                          meshMaskPipeline_, meshBlendPipeline_, skyPipeline_, tonemapPipeline_}) {
+                                          meshMaskPipeline_, meshBlendPipeline_, grassPipeline_, waterPipeline_, skyPipeline_,
+                                          tonemapPipeline_}) {
             vkDestroyPipeline(device, pipeline, nullptr);
         }
         for (FrameData& frame : frames_) {
@@ -252,7 +292,9 @@ public:
             vkDestroySemaphore(device, frame.imageAvailable, nullptr);
             device_.destroyBuffer(frame.uniforms);
             device_.destroyBuffer(frame.instances);
+            device_.destroyBuffer(frame.visible);
         }
+        device_.destroyBuffer(terrainHeights_);
         destroyRenderTargets();
         for (const VkImageView view : cascadeViews_) {
             vkDestroyImageView(device, view, nullptr);
@@ -268,33 +310,104 @@ public:
     }
 
     MeshHandle createMesh(const MeshData& data) {
-        const VkDeviceSize vertexBytes = data.vertices.size() * sizeof(Vertex);
-        const VkDeviceSize indexBytes = data.indices.size() * sizeof(std::uint32_t);
-        if (vertexBytes == 0 || indexBytes == 0) {
+        if (data.vertices.empty() || data.indices.empty()) {
             throw std::invalid_argument("A mesh needs vertices and indices");
         }
-        GpuMesh mesh;
-        mesh.indexCount = static_cast<std::uint32_t>(data.indices.size());
-        mesh.vertices = device_.createBuffer(
-            vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, BufferMemory::DeviceLocal);
-        mesh.indices = device_.createBuffer(
-            indexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, BufferMemory::DeviceLocal);
+        const MeshHandle handle = reserveMesh();
+        const std::pair<MeshHandle, MeshData> update{handle, data};
+        updateMeshes({&update, 1});
+        return handle;
+    }
 
-        Buffer staging =
-            device_.createBuffer(vertexBytes + indexBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferMemory::Upload);
-        std::memcpy(staging.mapped, data.vertices.data(), vertexBytes);
-        std::memcpy(static_cast<std::byte*>(staging.mapped) + vertexBytes, data.indices.data(), indexBytes);
-        device_.submitAndWait([&](VkCommandBuffer commands) {
-            const VkBufferCopy vertexCopy{0, 0, vertexBytes};
-            const VkBufferCopy indexCopy{vertexBytes, 0, indexBytes};
-            vkCmdCopyBuffer(commands, staging.handle, mesh.vertices.handle, 1, &vertexCopy);
-            vkCmdCopyBuffer(commands, staging.handle, mesh.indices.handle, 1, &indexCopy);
-        });
-        device_.destroyBuffer(staging);
-
-        meshes_.push_back(mesh);
+    MeshHandle reserveMesh() {
+        meshes_.emplace_back();
         return {static_cast<std::uint32_t>(meshes_.size() - 1)};
     }
+
+    void updateMeshes(std::span<const std::pair<MeshHandle, MeshData>> updates) {
+        VkDeviceSize total = 0;
+        bool replaces = false;
+        for (const auto& [handle, data] : updates) {
+            total += data.vertices.size() * sizeof(Vertex) + data.indices.size() * sizeof(std::uint32_t);
+            replaces |= meshes_.at(handle.index).indexCount > 0;
+        }
+        if (replaces) {
+            checkVk(vkDeviceWaitIdle(device_.handle()), "Waiting for the GPU");
+        }
+        Buffer staging;
+        if (total > 0) {
+            staging = device_.createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferMemory::Upload);
+        }
+        struct Copy {
+            VkBuffer target;
+            VkBufferCopy region;
+        };
+        std::vector<Copy> copies;
+        VkDeviceSize used = 0;
+        const auto upload = [&](const auto& values, VkBufferUsageFlags usage) {
+            const VkDeviceSize bytes = values.size() * sizeof(values[0]);
+            const Buffer buffer =
+                device_.createBuffer(bytes, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, BufferMemory::DeviceLocal);
+            std::memcpy(static_cast<std::byte*>(staging.mapped) + used, values.data(), bytes);
+            copies.push_back({buffer.handle, {used, 0, bytes}});
+            used += bytes;
+            return buffer;
+        };
+        for (const auto& [handle, data] : updates) {
+            GpuMesh& mesh = meshes_[handle.index];
+            device_.destroyBuffer(mesh.vertices);
+            device_.destroyBuffer(mesh.indices);
+            mesh = {};
+            if (data.vertices.empty() || data.indices.empty()) {
+                continue;
+            }
+            mesh.vertices = upload(data.vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            mesh.indices = upload(data.indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+            mesh.indexCount = static_cast<std::uint32_t>(data.indices.size());
+            glm::vec3 low = data.vertices.front().position;
+            glm::vec3 high = low;
+            for (const Vertex& vertex : data.vertices) {
+                low = glm::min(low, vertex.position);
+                high = glm::max(high, vertex.position);
+            }
+            mesh.bounds = glm::vec4((low + high) * 0.5f, glm::distance(low, high) * 0.5f);
+        }
+        if (!copies.empty()) {
+            device_.submitAndWait([&](VkCommandBuffer commands) {
+                for (const Copy& copy : copies) {
+                    vkCmdCopyBuffer(commands, staging.handle, copy.target, 1, &copy.region);
+                }
+            });
+        }
+        device_.destroyBuffer(staging);
+    }
+
+    void setTerrainHeights(std::span<const float> heights, int samplesPerSide, float spacing) {
+        checkVk(vkDeviceWaitIdle(device_.handle()), "Waiting for the GPU");
+        terrainSamples_ = heights.empty() ? 0 : samplesPerSide;
+        terrainSpacing_ = spacing;
+        const VkDeviceSize bytes = std::max<VkDeviceSize>(heights.size_bytes(), sizeof(float));
+        if (terrainHeights_.size != bytes) {
+            device_.destroyBuffer(terrainHeights_);
+            terrainHeights_ = device_.createBuffer(
+                bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, BufferMemory::DeviceLocal);
+            for (const FrameData& frame : frames_) {
+                writeBufferDescriptor(frame, 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, terrainHeights_);
+            }
+        }
+        if (heights.empty()) {
+            return;
+        }
+        Buffer staging = device_.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferMemory::Upload);
+        std::memcpy(staging.mapped, heights.data(), bytes);
+        device_.submitAndWait([&](VkCommandBuffer commands) {
+            const VkBufferCopy copy{0, 0, bytes};
+            vkCmdCopyBuffer(commands, staging.handle, terrainHeights_.handle, 1, &copy);
+        });
+        device_.destroyBuffer(staging);
+    }
+
+    void setSurroundings(const Surroundings& surroundings) { surroundings_ = surroundings; }
 
     TextureHandle createTexture(const TextureData& texture) { return {textures_.add(texture)}; }
 
@@ -312,7 +425,8 @@ public:
         item.instance.surface = {surface.roughness, surface.metallic, surface.occlusionStrength, surface.alphaCutoff};
         item.instance.textures = {surface.baseColorTexture.index, surface.normalTexture.index,
                                   surface.metallicRoughnessTexture.index, surface.emissiveTexture.index};
-        item.instance.more = {surface.occlusionTexture.index, surface.grid ? 1 : 0,
+        item.instance.more = {surface.occlusionTexture.index, (surface.grid ? kGridFlag : 0) | (surface.terrain ? kTerrainFlag : 0) |
+                                  (surface.foliage ? kFoliageFlag : 0),
                               static_cast<std::uint32_t>(surface.alphaMode), 0};
         items_.push_back(item);
     }
@@ -424,7 +538,9 @@ private:
             VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
             VkDescriptorSetLayoutBinding{4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
             VkDescriptorSetLayoutBinding{5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
-            VkDescriptorSetLayoutBinding{6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr}};
+            VkDescriptorSetLayoutBinding{6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
+            VkDescriptorSetLayoutBinding{8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr}};
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
         setInfo.pBindings = bindings.data();
@@ -445,7 +561,7 @@ private:
                 "Creating a pipeline layout");
 
         const std::array poolSizes{VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                   VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight},
+                                   VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * kFramesInFlight},
                                    VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * kFramesInFlight}};
         VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         poolInfo.maxSets = kFramesInFlight;
@@ -498,20 +614,20 @@ private:
             frame.uniforms =
                 device_.createBuffer(sizeof(FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, BufferMemory::Upload);
             writeBufferDescriptor(frame, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.uniforms);
-            reserveInstances(frame, 1024);
+            reserveStorage(frame, frame.instances, 1, 1024 * sizeof(InstanceData));
+            reserveStorage(frame, frame.visible, 8, 1024 * sizeof(std::uint32_t));
         }
     }
 
-    // Grows the frame's instance buffer. The GPU must be done with the frame.
-    void reserveInstances(FrameData& frame, std::size_t count) {
-        const VkDeviceSize needed = count * sizeof(InstanceData);
-        if (frame.instances.size >= needed) {
+    // Grows one of the frame's buffers. The GPU must be done with the frame.
+    void reserveStorage(const FrameData& frame, Buffer& buffer, std::uint32_t binding, VkDeviceSize needed) {
+        if (buffer.size >= needed) {
             return;
         }
-        const VkDeviceSize size = std::max(needed, frame.instances.size * 2);
-        device_.destroyBuffer(frame.instances);
-        frame.instances = device_.createBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, BufferMemory::Upload);
-        writeBufferDescriptor(frame, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.instances);
+        const VkDeviceSize size = std::max(needed, buffer.size * 2);
+        device_.destroyBuffer(buffer);
+        buffer = device_.createBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, BufferMemory::Upload);
+        writeBufferDescriptor(frame, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer);
     }
 
     void writeBufferDescriptor(const FrameData& frame, std::uint32_t binding, VkDescriptorType type,
@@ -586,9 +702,21 @@ private:
         mesh.alphaToCoverage = true;
         meshMaskPipeline_ = createPipeline(device_.handle(), mesh);
         mesh.alphaToCoverage = false;
+        PipelineDesc grass = mesh;
+        grass.vertexShader = grass_vert;
+        grass.fragmentShader = grass_frag;
+        grass.vertexAttributes = 0;
+        grass.dynamicCullMode = false;
+        grassPipeline_ = createPipeline(device_.handle(), grass);
         mesh.blend = true;
         mesh.depthWrite = false;
         meshBlendPipeline_ = createPipeline(device_.handle(), mesh);
+        PipelineDesc water = mesh;
+        water.vertexShader = water_vert;
+        water.fragmentShader = water_frag;
+        water.vertexAttributes = 0;
+        water.dynamicCullMode = false;
+        waterPipeline_ = createPipeline(device_.handle(), water);
 
         PipelineDesc sky;
         sky.vertexShader = fullscreen_vert;
@@ -727,25 +855,57 @@ private:
         previousViewProjection_ = uniforms.viewProjection;
         uniforms.viewRect = {view.offset.x, view.offset.y, view.extent.width, view.extent.height};
         uniforms.frameIndex.x = frameCount_++;
+        uniforms.terrain = {terrainSamples_, terrainSpacing_, surroundings_.sea ? surroundings_.seaLevel : -1000.0f,
+                            surroundings_.grass};
+        uniforms.time.x = surroundings_.time;
         std::memcpy(frame.uniforms.mapped, &uniforms, sizeof(uniforms));
 
-        buildBatches(camera);
-        reserveInstances(frame, items_.size());
+        std::array<Volume, kPasses> volumes;
+        for (std::uint32_t i = 0; i < kCascades; ++i) {
+            volumes[i] = sidesOf(uniforms.shadowViewProjections[i]);
+        }
+        volumes[kCameraPass] = sidesOf(uniforms.viewProjection);
+        const glm::vec4 grid = uniforms.voxelGrids[uniforms.voxelUpdate.x];
+        for (int axis = 0; axis < 3; ++axis) {
+            glm::vec4 low(0.0f);
+            low[axis] = 1.0f;
+            low.w = -grid[axis];
+            volumes[kVoxelPass][static_cast<std::size_t>(axis) * 2] = low;
+            volumes[kVoxelPass][static_cast<std::size_t>(axis) * 2 + 1] =
+                glm::vec4(-glm::vec3(low), grid[axis] + grid.w * static_cast<float>(GlobalIllumination::kResolution));
+        }
+        cameraVolume_ = volumes[kCameraPass];
+        cameraPosition_ = camera.position;
+        buildBatches(camera, volumes);
+
+        reserveStorage(frame, frame.instances, 1, items_.size() * sizeof(InstanceData));
+        reserveStorage(frame, frame.visible, 8, visible_.size() * sizeof(std::uint32_t));
         auto* target = static_cast<InstanceData*>(frame.instances.mapped);
         for (const DrawItem& item : items_) {
             *target++ = item.instance;
         }
+        std::copy(visible_.begin(), visible_.end(), static_cast<std::uint32_t*>(frame.visible.mapped));
     }
 
     static float exposure(const Lighting& lighting) { return lighting.exposure * automaticExposure(lighting); }
 
     // Sorts the queue so that similar items are drawn together, except for transparent ones,
-    // which have to be drawn from far to near.
-    void buildBatches(const Camera& camera) {
-        for (DrawItem& item : items_) {
-            item.distance = glm::distance(camera.position, glm::vec3(item.instance.model[3]));
+    // which have to be drawn from far to near. Then picks what each pass can see.
+    void buildBatches(const Camera& camera, const std::array<Volume, kPasses>& volumes) {
+        order_.resize(items_.size());
+        spheres_.resize(items_.size());
+        for (std::uint32_t i = 0; i < items_.size(); ++i) {
+            const glm::mat4& model = items_[i].instance.model;
+            const glm::vec4& bounds = meshes_[items_[i].mesh].bounds;
+            const float scale = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                                          glm::length(glm::vec3(model[2]))});
+            spheres_[i] = glm::vec4(glm::vec3(model * glm::vec4(glm::vec3(bounds), 1.0f)), bounds.w * scale);
+            items_[i].distance = glm::distance(camera.position, glm::vec3(model[3]));
+            order_[i] = i;
         }
-        std::sort(items_.begin(), items_.end(), [](const DrawItem& a, const DrawItem& b) {
+        std::sort(order_.begin(), order_.end(), [this](std::uint32_t left, std::uint32_t right) {
+            const DrawItem& a = items_[left];
+            const DrawItem& b = items_[right];
             if (a.alphaMode != b.alphaMode) {
                 return a.alphaMode < b.alphaMode;
             }
@@ -754,24 +914,34 @@ private:
             }
             return std::pair(a.doubleSided, a.mesh) < std::pair(b.doubleSided, b.mesh);
         });
-        batches_.clear();
-        for (std::uint32_t i = 0; i < items_.size(); ++i) {
-            const DrawItem& item = items_[i];
-            if (batches_.empty() || batches_.back().mesh != item.mesh || batches_.back().alphaMode != item.alphaMode ||
-                batches_.back().doubleSided != item.doubleSided) {
-                batches_.push_back({item.mesh, item.alphaMode, item.doubleSided, i, 0});
+        visible_.clear();
+        for (std::uint32_t pass = 0; pass < kPasses; ++pass) {
+            std::vector<Batch>& batches = batches_[pass];
+            batches.clear();
+            for (const std::uint32_t index : order_) {
+                if (!inSight(volumes[pass], spheres_[index])) {
+                    continue;
+                }
+                const DrawItem& item = items_[index];
+                if (batches.empty() || batches.back().mesh != item.mesh || batches.back().alphaMode != item.alphaMode ||
+                    batches.back().doubleSided != item.doubleSided) {
+                    batches.push_back({item.mesh, item.alphaMode, item.doubleSided,
+                                       static_cast<std::uint32_t>(visible_.size()), 0});
+                }
+                visible_.push_back(index);
+                ++batches.back().count;
             }
-            ++batches_.back().count;
         }
     }
 
     // Keeps the bound pipeline when none is given.
-    void drawBatches(VkCommandBuffer commands, AlphaMode alphaMode, VkPipeline pipeline, bool cullBackFaces) {
+    void drawBatches(VkCommandBuffer commands, std::uint32_t pass, AlphaMode alphaMode, VkPipeline pipeline,
+                     bool cullBackFaces) {
         if (pipeline) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         }
-        for (const Batch& batch : batches_) {
-            if (batch.alphaMode != alphaMode) {
+        for (const Batch& batch : batches_[pass]) {
+            if (batch.alphaMode != alphaMode || meshes_[batch.mesh].indexCount == 0) {
                 continue;
             }
             const GpuMesh& mesh = meshes_[batch.mesh];
@@ -787,8 +957,8 @@ private:
         gi_.update(commands, [&](std::uint32_t axis) {
             vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, sizeof(TonemapPush), sizeof(axis),
                                &axis);
-            drawBatches(commands, AlphaMode::Opaque, VK_NULL_HANDLE, false);
-            drawBatches(commands, AlphaMode::Mask, VK_NULL_HANDLE, false);
+            drawBatches(commands, kVoxelPass, AlphaMode::Opaque, VK_NULL_HANDLE, false);
+            drawBatches(commands, kVoxelPass, AlphaMode::Mask, VK_NULL_HANDLE, false);
         });
     }
 
@@ -813,8 +983,8 @@ private:
             vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, sizeof(TonemapPush),
                                sizeof(cascade), &cascade);
             // Transparent surfaces let the light through.
-            drawBatches(commands, AlphaMode::Opaque, shadowPipeline_, false);
-            drawBatches(commands, AlphaMode::Mask, shadowMaskPipeline_, false);
+            drawBatches(commands, cascade, AlphaMode::Opaque, shadowPipeline_, false);
+            drawBatches(commands, cascade, AlphaMode::Mask, shadowMaskPipeline_, false);
             vkCmdEndRendering(commands);
         }
 
@@ -823,6 +993,29 @@ private:
                                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT}});
+    }
+
+    // The numbers must match shaders/grass.vert.
+    void recordGrass(VkCommandBuffer commands) {
+        if (surroundings_.grass <= 0.0f || terrainSamples_ == 0) {
+            return;
+        }
+        constexpr int kTiles = 8;
+        constexpr std::uint32_t kClumps = 25 * 25;
+        constexpr std::uint32_t kVertices = 4 * 9;
+        constexpr float kTileSize = 10.0f;
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, grassPipeline_);
+        for (int tile = 0; tile < kTiles * kTiles; ++tile) {
+            // The height is not known here, so a tile counts as visible at the height of the camera
+            // or below it, where the ground is.
+            const glm::vec2 corner = (glm::floor(glm::vec2(cameraPosition_.x, cameraPosition_.z) / kTileSize) +
+                                      glm::vec2(tile % kTiles, tile / kTiles) - static_cast<float>(kTiles / 2)) *
+                                     kTileSize;
+            const glm::vec4 sphere(corner.x + kTileSize * 0.5f, cameraPosition_.y, corner.y + kTileSize * 0.5f, 30.0f);
+            if (inSight(cameraVolume_, sphere)) {
+                vkCmdDraw(commands, kVertices, kClumps, 0, static_cast<std::uint32_t>(tile) * kClumps);
+            }
+        }
     }
 
     void recordScenePass(VkCommandBuffer commands, const VkRect2D& view) {
@@ -860,12 +1053,17 @@ private:
         vkCmdBeginRendering(commands, &rendering);
         setViewport(commands, view);
         // Drawing the depth first saves shading what is hidden.
-        drawBatches(commands, AlphaMode::Opaque, depthPipeline_, true);
-        drawBatches(commands, AlphaMode::Opaque, meshPipeline_, true);
-        drawBatches(commands, AlphaMode::Mask, meshMaskPipeline_, true);
+        drawBatches(commands, kCameraPass, AlphaMode::Opaque, depthPipeline_, true);
+        drawBatches(commands, kCameraPass, AlphaMode::Opaque, meshPipeline_, true);
+        drawBatches(commands, kCameraPass, AlphaMode::Mask, meshMaskPipeline_, true);
+        recordGrass(commands);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline_);
         vkCmdDraw(commands, 3, 1, 0, 0);
-        drawBatches(commands, AlphaMode::Blend, meshBlendPipeline_, true);
+        if (surroundings_.sea) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipeline_);
+            vkCmdDraw(commands, 6, 1, 0, 0);
+        }
+        drawBatches(commands, kCameraPass, AlphaMode::Blend, meshBlendPipeline_, true);
         vkCmdEndRendering(commands);
 
         transition(commands, {{sceneResolved_.handle, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1008,6 +1206,8 @@ private:
     VkPipeline meshPipeline_ = VK_NULL_HANDLE;
     VkPipeline meshMaskPipeline_ = VK_NULL_HANDLE;
     VkPipeline meshBlendPipeline_ = VK_NULL_HANDLE;
+    VkPipeline grassPipeline_ = VK_NULL_HANDLE;
+    VkPipeline waterPipeline_ = VK_NULL_HANDLE;
     VkPipeline skyPipeline_ = VK_NULL_HANDLE;
     VkPipeline tonemapPipeline_ = VK_NULL_HANDLE;
 
@@ -1022,7 +1222,16 @@ private:
 
     std::vector<GpuMesh> meshes_;
     std::vector<DrawItem> items_;
-    std::vector<Batch> batches_;
+    std::vector<std::uint32_t> order_;
+    std::vector<glm::vec4> spheres_;
+    std::vector<std::uint32_t> visible_;
+    std::array<std::vector<Batch>, kPasses> batches_;
+    Volume cameraVolume_{};
+    glm::vec3 cameraPosition_{0.0f};
+    Surroundings surroundings_;
+    Buffer terrainHeights_;
+    int terrainSamples_ = 0;
+    float terrainSpacing_ = 1.0f;
     std::filesystem::path capturePath_;
     std::unique_ptr<UiLayer> ui_;
 };
@@ -1030,7 +1239,13 @@ private:
 Renderer::Renderer(Window& window, const RendererConfig& config) : impl_(std::make_unique<Impl>(window, config)) {}
 Renderer::~Renderer() = default;
 
+MeshHandle Renderer::reserveMesh() { return impl_->reserveMesh(); }
 MeshHandle Renderer::createMesh(const MeshData& data) { return impl_->createMesh(data); }
+void Renderer::updateMeshes(std::span<const std::pair<MeshHandle, MeshData>> meshes) { impl_->updateMeshes(meshes); }
+void Renderer::setTerrainHeights(std::span<const float> heights, int samplesPerSide, float spacing) {
+    impl_->setTerrainHeights(heights, samplesPerSide, spacing);
+}
+void Renderer::setSurroundings(const Surroundings& surroundings) { impl_->setSurroundings(surroundings); }
 TextureHandle Renderer::createTexture(const TextureData& texture) { return impl_->createTexture(texture); }
 void Renderer::draw(MeshHandle mesh, const glm::mat4& transform, const Surface& surface) {
     impl_->draw(mesh, transform, surface);

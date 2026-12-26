@@ -2,12 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "textures.glsl"
-#include "shadows.glsl"
-#include "voxels.glsl"
-#define FOG_APPLY
-#include "fog.glsl"
-
-layout(set = 0, binding = 4) uniform samplerCube skyCube;
+#include "lighting.glsl"
+#include "ground.glsl"
 
 layout(location = 0) in vec3 inWorldPosition;
 layout(location = 1) in vec3 inNormal;
@@ -16,68 +12,6 @@ layout(location = 3) in vec2 inUv;
 layout(location = 4) flat in uint inInstance;
 
 layout(location = 0) out vec4 outColor;
-
-const float PI = 3.14159265359;
-const float SKY_ROUGHEST_LEVEL = 4.0; // See SkyEnvironment.h.
-const float SKY_DIFFUSE_LEVEL = 5.0;
-
-// Fraction of light from one cascade, filtered over 4x4 texels. `border` tells how close the
-// point is to the edge of the cascade, from 0 to 1.
-float cascadeVisibility(int cascade, vec3 normal, out float border) {
-    // Sampling slightly off the surface keeps it from shadowing itself.
-    float slope = 1.0 - max(dot(normal, frame.directionToLight.xyz), 0.0);
-    vec3 position = inWorldPosition + normal * frame.shadowTexelSizes[cascade] * (1.0 + 2.0 * slope);
-    vec4 projected = cascadePosition(cascade, position);
-    border = projected.w;
-    if (border >= 1.0) {
-        return 1.0;
-    }
-    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0).xy);
-    float lit = 0.0;
-    for (float y = -1.5; y <= 1.5; y += 1.0) {
-        for (float x = -1.5; x <= 1.5; x += 1.0) {
-            lit += texture(shadowMap, vec4(projected.xy + vec2(x, y) * texel, float(cascade), projected.z));
-        }
-    }
-    return lit / 16.0;
-}
-
-float lightVisibility(vec3 normal) {
-    for (int cascade = 0; cascade < CASCADES; ++cascade) {
-        float border;
-        float visibility = cascadeVisibility(cascade, normal, border);
-        if (border < 0.97) {
-            // Blends into the next cascade, and after the last one into no shadow.
-            float blend = smoothstep(0.85, 0.97, border);
-            if (blend > 0.0) {
-                float ignored;
-                float next = cascade + 1 < CASCADES ? cascadeVisibility(cascade + 1, normal, ignored) : 1.0;
-                visibility = mix(visibility, next, blend);
-            }
-            return visibility;
-        }
-    }
-    return 1.0;
-}
-
-// GGX specular lobe, including the 1 / (4 NoL NoV) term.
-vec3 specularLobe(vec3 f0, float roughness, float NoL, float NoV, float NoH, float VoH) {
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float d = NoH * NoH * (a2 - 1.0) + 1.0;
-    float distribution = a2 / (PI * d * d);
-    float visibility = 0.5 / (NoL * sqrt(NoV * NoV * (1.0 - a2) + a2) + NoV * sqrt(NoL * NoL * (1.0 - a2) + a2));
-    vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - VoH, 5.0);
-    return distribution * visibility * fresnel;
-}
-
-// How much of a uniformly bright environment a rough surface reflects (fit by Brian Karis).
-vec3 environmentReflectance(vec3 f0, float roughness, float NoV) {
-    vec4 r = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
-    float a = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
-    vec2 scaleBias = vec2(-1.04, 1.04) * a + r.zw;
-    return f0 * scaleBias.x + scaleBias.y;
-}
 
 float gridLines(vec2 position, float spacing, float width) {
     vec2 cell = position / spacing;
@@ -139,12 +73,9 @@ void main() {
 
     vec3 faceNormal = normalize(inNormal) * (gl_FrontFacing ? 1.0 : -1.0);
     vec3 normal = mappedNormal(instance, faceNormal);
-    vec3 toCamera = normalize(frame.cameraPositionExposure.xyz - inWorldPosition);
-    vec3 toLight = frame.directionToLight.xyz;
-    vec3 halfway = normalize(toCamera + toLight);
 
     vec3 baseColor = base.rgb;
-    if (instance.more.y != 0u) {
+    if ((instance.more.y & FLAG_GRID) != 0u) {
         float lines = max(0.35 * gridLines(inWorldPosition.xz, 1.0, 0.02),
                           0.7 * gridLines(inWorldPosition.xz, 10.0, 0.06));
         baseColor *= 1.0 - lines;
@@ -154,33 +85,31 @@ void main() {
     float roughness = clamp(instance.surface.x * metallicRoughness.y, 0.045, 1.0);
     float occlusion = mix(1.0, sampleMaterial(instance.more.x, inUv).r, instance.surface.z);
 
-    float NoL = max(dot(normal, toLight), 0.0);
-    float NoV = max(dot(normal, toCamera), 1e-4);
-    vec3 f0 = mix(vec3(0.04), baseColor, metallic);
-    vec3 diffuseColor = baseColor * (1.0 - metallic);
-
-    vec3 color = vec3(0.0);
-    if (NoL > 0.0 && dot(faceNormal, toLight) > 0.0) {
-        vec3 brdf = diffuseColor / PI + specularLobe(f0, roughness, NoL, NoV, max(dot(normal, halfway), 0.0),
-                                                     max(dot(toCamera, halfway), 0.0));
-        color += brdf * frame.lightIlluminanceFog.rgb * NoL * lightVisibility(faceNormal);
+    float translucency = 0.0;
+    if ((instance.more.y & FLAG_FOLIAGE) != 0u) {
+        // The normals of leaves describe the whole crown and are the same for both sides.
+        faceNormal = normal = normalize(inNormal);
+        translucency = 0.6;
+    }
+    if ((instance.more.y & FLAG_TERRAIN) != 0u) {
+        Ground ground = groundAt(inWorldPosition, faceNormal.y);
+        float away = distance(inWorldPosition, frame.cameraPositionExposure.xyz);
+        float variation = 0.75 + 0.5 * noise(inWorldPosition.xz * 3.7 + inWorldPosition.y * 2.9);
+        baseColor = ground.color * mix(variation, 1.0, smoothstep(30.0, 120.0, away));
+        roughness = ground.roughness;
+        float strength = ground.bumps * (1.0 - smoothstep(20.0, 90.0, away));
+        if (strength > 0.0) {
+            vec2 p = inWorldPosition.xz * 2.3 + inWorldPosition.y * vec2(1.7, 1.3);
+            const float E = 0.15;
+            vec2 slope = vec2(noise(p + vec2(E, 0.0)), noise(p + vec2(0.0, E))) - noise(p);
+            p *= 3.1;
+            slope += 0.4 * (vec2(noise(p + vec2(E, 0.0)), noise(p + vec2(0.0, E))) - noise(p));
+            normal = normalize(normal - vec3(slope.x, 0.0, slope.y) / E * 0.25 * strength);
+        }
     }
 
-    // Light and reflections from the surroundings and the sky.
-    vec3 reflectance = environmentReflectance(f0, roughness, NoV);
-    vec3 reflected = reflect(-toCamera, normal);
-    vec3 skyDiffuse;
-    vec3 skySpecular = textureLod(skyCube, reflected, roughness * SKY_ROUGHEST_LEVEL).rgb;
-    if (frame.voxelUpdate.y != 0u) {
-        skyDiffuse = gatherDiffuseLight(skyCube, inWorldPosition, faceNormal, normal);
-        float size = voxelSizeAt(inWorldPosition);
-        vec4 cone = traceVoxelCone(inWorldPosition + faceNormal * size * 1.5, reflected,
-                                   clamp(roughness * roughness, 0.06, 0.8), size * 0.5, size, 48);
-        skySpecular = cone.rgb + (1.0 - cone.a) * skySpecular;
-    } else {
-        skyDiffuse = textureLod(skyCube, normal, SKY_DIFFUSE_LEVEL).rgb;
-    }
-    color += (diffuseColor * (1.0 - reflectance) * skyDiffuse + reflectance * skySpecular) * occlusion;
+    vec3 color = shade(inWorldPosition, faceNormal, normal, baseColor, metallic, roughness, occlusion, translucency,
+                       roughness < 0.7);
     color += instance.emissiveNormalScale.rgb * sampleMaterial(instance.textures.w, inUv).rgb;
 
     color = applyFog(color, inWorldPosition - frame.cameraPositionExposure.xyz, skyCube);

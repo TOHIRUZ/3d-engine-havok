@@ -449,6 +449,76 @@ void modelsTakePartInTheGame() {
 
 } // namespace
 
+void walkerFollowsTheGround() {
+    const auto world = createPhysicsWorld();
+    addFloor(*world);
+    BodyDesc step;
+    step.shape = BoxShape{{2, 0.15f, 2}};
+    step.position = {0, 0.15f, 4};
+    step.motion = BodyMotion::Static;
+    world->createBody(step);
+    const auto walker = world->createWalker({0, 1, 0});
+    const auto walk = [&](int steps, const glm::vec2& velocity, bool jump) {
+        for (int i = 0; i < steps; ++i) {
+            world->step(kStep);
+            walker->step(kStep, velocity, jump && i == 0, -100.0f);
+        }
+    };
+    walk(60, {0, 0}, false);
+    CHECK(walker->onGround());
+    CHECK(near(walker->position().y, 0.0f, 0.05f));
+    walk(60, {0, 4}, false);
+    CHECK(near(walker->position().z, 4.0f, 0.3f));
+    CHECK(near(walker->position().y, 0.3f, 0.05f)); // Climbed the step.
+    walk(15, {0, 0}, true);
+    CHECK(walker->position().y > 0.9f);
+}
+
+void landscapeHoldsThings() {
+    Scene scene = makeIslandScene();
+    const Terrain& terrain = *scene.landscape.terrain;
+    CHECK(terrain.height(0, terrain.halfSize()) < scene.landscape.seaLevel);
+    CHECK(!scene.landscape.plants->empty());
+    for (const Plant& plant : *scene.landscape.plants) {
+        CHECK(near(plant.position.y, terrain.height(plant.position.x, plant.position.z), 1e-3f));
+    }
+    const glm::vec3 above(13.0f, 300.0f, 37.0f);
+    const auto distance = terrain.raycast(above, {0, -1, 0});
+    CHECK(distance && near(300.0f - *distance, terrain.height(above.x, above.z), 0.01f));
+
+    // Physics uses the same surface as the picture.
+    ModelLibrary models;
+    scene.entities.clear();
+    scene.landscape.plants.reset();
+    Entity ball;
+    ball.shape = Shape::Box;
+    ball.dynamic = true;
+    ball.friction = 2.0f;
+    ball.position = {-2.0f, terrain.height(-2.0f, 0.0f) + 0.6f, 0.0f};
+    scene.add(ball);
+    SceneRuntime game(scene, models);
+    for (int i = 0; i < 30; ++i) {
+        game.update(kStep);
+    }
+    const glm::vec3 position = game.transform(0).position;
+    CHECK(near(position.y - terrain.height(position.x, position.z), 0.55f, 0.25f));
+
+    const Scene restored = sceneFromJson(sceneToJson(scene));
+    CHECK(near(restored.landscape.terrain->height(13, 37), terrain.height(13, 37), 0.02f));
+    CHECK(restored == sceneFromJson(sceneToJson(restored)));
+}
+
+void brushesShapeTheGround() {
+    Terrain terrain;
+    sculpt(terrain, Brush::Raise, {10, 10}, 20, 5, 0);
+    CHECK(near(terrain.height(10, 10), 5.0f, 0.2f));
+    CHECK(terrain.height(40, 10) == 0.0f);
+    sculpt(terrain, Brush::Flatten, {10, 10}, 20, 1, 2);
+    CHECK(near(terrain.height(10, 10), 2.0f, 0.2f));
+    sculpt(terrain, Brush::Lower, {-500, 505}, 40, 3, 0); // Reaches over the edge.
+    CHECK(terrain.height(-500, 505) < -2.0f);
+}
+
 int main() {
     oldScenesKeepTheirSun();
     sunFollowsTheTime();
@@ -456,6 +526,9 @@ int main() {
     texturesAreFoundByName();
     modelsTakePartInTheGame();
     historyUndoesAndRedoes();
+    walkerFollowsTheGround();
+    landscapeHoldsThings();
+    brushesShapeTheGround();
     sceneSurvivesSaving();
     badSceneFilesAreRejected();
     raycastFindsNearestEntity();

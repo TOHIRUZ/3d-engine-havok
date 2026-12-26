@@ -40,9 +40,16 @@ private:
     void drawModelMenu();
     void drawPropertiesPanel();
     void drawEnvironmentPanel();
+    void drawLandscapePanel();
     void drawDialogs();
     void drawGizmo(const ImVec2& position, const ImVec2& size);
     void drawSelectionOutline(const ImVec2& position, const ImVec2& size);
+
+    // Shapes the ground under the mouse while the button is held.
+    void useBrush(const ImVec2& position, const ImVec2& size, bool hovered, float frameTime);
+
+    // Where the mouse points to in the 3D view.
+    glm::vec3 mouseDirection(const ImVec2& position, const ImVec2& size) const;
 
     void handleShortcuts();
     void stopGame();
@@ -88,6 +95,14 @@ private:
     engine::ViewRect view_;
     ImGuizmo::OPERATION gizmoOperation_ = ImGuizmo::TRANSLATE;
     ImGuizmo::MODE gizmoMode_ = ImGuizmo::WORLD;
+
+    // The brush that shapes the ground, when one is chosen.
+    std::optional<engine::Brush> brush_;
+    float brushRadius_ = 25.0f;
+    float brushStrength_ = 0.5f;
+    float brushLevel_ = 0.0f; // Height where a Flatten stroke began.
+    bool brushing_ = false;
+    int islandSeed_ = 7;
 
     // Angles shown in the properties panel. A rotation has many equivalent angles, so they are
     // kept while the rotation itself has not been changed elsewhere.

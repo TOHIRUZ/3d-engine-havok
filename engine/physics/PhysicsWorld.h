@@ -33,7 +33,14 @@ struct TriangleMeshShape {
     std::vector<glm::vec3> vertices;
     std::vector<std::uint32_t> indices;
 };
-using PhysicsShape = std::variant<BoxShape, SphereShape, CylinderShape, ConvexHullShape, TriangleMeshShape>;
+// Ground made of a square grid of heights around the origin, row by row; only for static bodies.
+struct HeightFieldShape {
+    std::vector<float> heights;
+    std::uint32_t samplesPerSide = 0;
+    float spacing = 1.0f;
+};
+using PhysicsShape =
+    std::variant<BoxShape, SphereShape, CylinderShape, ConvexHullShape, TriangleMeshShape, HeightFieldShape>;
 
 enum class BodyMotion { Static, Dynamic };
 
@@ -66,6 +73,21 @@ struct PhysicsConfig {
     std::uint32_t maxBodies = 16384;
 };
 
+// A walking person: an upright capsule that follows the ground, climbs steps and pushes things.
+// Must not outlive its world.
+class Walker {
+public:
+    static constexpr float kHeight = 1.8f;
+    static constexpr float kRadius = 0.32f;
+
+    virtual ~Walker() = default;
+    // Call once per PhysicsWorld::step(). The velocity is horizontal, along X and Z. Floats when
+    // the ground is far below the water.
+    virtual void step(float deltaTime, const glm::vec2& velocity, bool jump, float waterLevel) = 0;
+    virtual glm::vec3 position() const = 0; // Of the feet.
+    virtual bool onGround() const = 0;
+};
+
 class PhysicsWorld {
 public:
     virtual ~PhysicsWorld() = default;
@@ -74,6 +96,8 @@ public:
     // when the shape is unusable, such as a convex hull of points in one plane.
     virtual BodyId createBody(const BodyDesc& desc) = 0;
     virtual void destroyBody(BodyId body) = 0;
+
+    virtual std::unique_ptr<Walker> createWalker(const glm::vec3& feet) = 0;
 
     virtual void step(float deltaTime) = 0;
 

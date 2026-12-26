@@ -7,6 +7,7 @@ namespace engine {
 SceneRenderer::SceneRenderer(Renderer& renderer, ModelLibrary& models)
     : renderer_(renderer),
       models_(models),
+      landscape_(renderer),
       box_(renderer.createMesh(makeCube())),
       sphere_(renderer.createMesh(makeSphere())),
       cylinder_(renderer.createMesh(makeCylinder())) {}
@@ -15,6 +16,10 @@ void SceneRenderer::draw(const Scene& scene) {
     for (const Entity& entity : scene.entities) {
         draw(entity, transformMatrix(entity));
     }
+}
+
+void SceneRenderer::draw(const Landscape& landscape, const glm::vec3& cameraPosition, float time) {
+    landscape_.draw(landscape, cameraPosition, time);
 }
 
 void SceneRenderer::draw(const Entity& entity, const glm::mat4& transform) {

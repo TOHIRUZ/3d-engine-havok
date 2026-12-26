@@ -22,6 +22,7 @@ namespace {
 constexpr const char* kObjectsPanel = "Объекты";
 constexpr const char* kPropertiesPanel = "Свойства";
 constexpr const char* kEnvironmentPanel = "Окружение";
+constexpr const char* kLandscapePanel = "Ландшафт";
 constexpr const char* kOpenDialog = "Открыть сцену";
 constexpr const char* kSaveDialog = "Сохранить сцену";
 constexpr const char* kUnsavedDialog = "Несохранённые изменения";
@@ -72,7 +73,7 @@ Editor::Editor(Window& window, Renderer& renderer)
       scene_(makeDemoScene()),
       savedScene_(scene_),
       history_(scene_),
-      camera_(makeStartCamera()) {}
+      camera_(makeStartCamera(scene_)) {}
 
 // --- Frame -----------------------------------------------------------------------------------
 
@@ -92,22 +93,27 @@ void Editor::frame(double frameTime) {
     drawObjectsPanel();
     drawPropertiesPanel();
     drawEnvironmentPanel();
+    drawLandscapePanel();
     ImGui::EndDisabled();
     drawViewport(frameTime);
     drawDialogs();
 
     // Dragging a slider or a handle becomes a single undo step when it is released.
-    if (!game_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) {
+    if (!game_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !brushing_) {
         history_.track(scene_);
     }
     updateTitle();
 
     if (game_) {
         game_->update(frameTime);
+        if (game_->walking()) {
+            camera_.position = game_->eyePosition();
+        }
         game_->draw(sceneRenderer_);
     } else {
         sceneRenderer_.draw(scene_);
     }
+    sceneRenderer_.draw(scene_.landscape, camera_.position, static_cast<float>(ImGui::GetTime()));
     renderer_.render(camera_, scene_.lighting(), view_);
 }
 
@@ -124,6 +130,8 @@ void Editor::handleShortcuts() {
     if (game_) {
         if (pressed(ImGuiKey_Escape)) {
             stopGame();
+        } else if (pressed(ImGuiKey_F)) {
+            game_->walking() ? game_->stopWalking() : game_->startWalking(camera_.position);
         }
         return;
     }
@@ -155,6 +163,7 @@ void Editor::handleShortcuts() {
     } else if (pressed(ImGuiKey_R)) {
         gizmoOperation_ = ImGuizmo::SCALE;
     } else if (pressed(ImGuiKey_Escape)) {
+        brush_.reset();
         select(0);
     }
 }
@@ -170,7 +179,12 @@ void Editor::updateTitle() {
 
 // --- Game ------------------------------------------------------------------------------------
 
-void Editor::startGame() { game_ = std::make_unique<SceneRuntime>(scene_, models_); }
+void Editor::startGame() {
+    game_ = std::make_unique<SceneRuntime>(scene_, models_);
+    if (scene_.landscape.terrain) {
+        game_->startWalking(camera_.position);
+    }
+}
 void Editor::stopGame() { game_.reset(); }
 
 // --- Editing ---------------------------------------------------------------------------------
@@ -273,7 +287,7 @@ void Editor::replaceScene(Scene scene, std::filesystem::path path) {
     history_ = History<Scene>(scene_);
     path_ = std::move(path);
     select(0);
-    camera_ = makeStartCamera();
+    camera_ = makeStartCamera(scene_);
 }
 
 void Editor::whenSaved(std::function<void()> action) {
@@ -344,6 +358,9 @@ void Editor::drawMenuBar() {
         }
         if (ImGui::MenuItem("Открыть...", "Ctrl+O")) {
             whenSaved([this] { requestOpen(); });
+        }
+        if (ImGui::MenuItem("Открыть остров")) {
+            whenSaved([this] { replaceScene(makeIslandScene(), {}); });
         }
         if (ImGui::MenuItem("Открыть демо-сцену")) {
             whenSaved([this] { replaceScene(makeDemoScene(), {}); });
@@ -427,6 +444,7 @@ void Editor::drawDockSpace() {
         const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.2f, nullptr, &center);
         const ImGuiID rightBottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.3f, nullptr, &right);
         ImGui::DockBuilderDockWindow(kObjectsPanel, left);
+        ImGui::DockBuilderDockWindow(kLandscapePanel, right);
         ImGui::DockBuilderDockWindow(kPropertiesPanel, right);
         ImGui::DockBuilderDockWindow(kEnvironmentPanel, rightBottom);
         ImGui::DockBuilderFinish(dockSpace);
@@ -457,15 +475,23 @@ void Editor::drawViewport(double frameTime) {
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     const bool hovered = ImGui::IsWindowHovered();
 
-    cameraController_.update(camera_, window_, static_cast<float>(frameTime), {hovered, false});
+    if (game_ && game_->walking()) {
+        window_.captureCursor(true);
+        lookAround(camera_, window_);
+        game_->walk(walkingVelocity(camera_, window_), window_.wasPressed(Key::Space));
+    } else {
+        cameraController_.update(camera_, window_, static_cast<float>(frameTime), {hovered, false});
+    }
 
     if (game_) {
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if ((hovered || game_->walking()) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             game_->shootBall(camera_.position, camera_.forward());
         }
     } else {
         drawSelectionOutline(position, size);
-        drawGizmo(position, size);
+        if (!brush_) {
+            drawGizmo(position, size);
+        }
     }
 
     const float margin = ImGui::GetFontSize() * 0.6f;
@@ -495,15 +521,11 @@ void Editor::drawViewport(double frameTime) {
         ImGui::NewLine();
     }
     ImGui::EndGroup();
+    useBrush(position, size, hovered && !ImGui::IsAnyItemHovered(), static_cast<float>(frameTime));
     // After the buttons, so that pressing one does not also pick what is behind it.
-    if (!game_ && hovered && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver()) {
-        const glm::vec2 ndc((io.MousePos.x - position.x) / size.x * 2.0f - 1.0f,
-                            1.0f - (io.MousePos.y - position.y) / size.y * 2.0f);
-        const float tanHalfFov = std::tan(camera_.verticalFov * 0.5f);
-        const glm::vec3 direction =
-            glm::normalize(camera_.forward() + camera_.right() * (ndc.x * tanHalfFov * size.x / size.y) +
-                           camera_.up() * (ndc.y * tanHalfFov));
-        const auto hit = raycast(scene_, models_, camera_.position, direction);
+    if (!game_ && !brush_ && hovered && !ImGui::IsAnyItemHovered() &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver()) {
+        const auto hit = raycast(scene_, models_, camera_.position, mouseDirection(position, size));
         select(hit ? hit->entity : 0);
     }
 
@@ -515,7 +537,10 @@ void Editor::drawViewport(double frameTime) {
     char fps[64];
     std::snprintf(fps, sizeof(fps), "%.0f FPS", io.Framerate);
     overlayText({position.x + size.x - ImGui::CalcTextSize(fps).x - margin, position.y + margin}, fps);
-    const char* hint = game_ ? "Правая кнопка мыши + WASD: полёт   Левая кнопка: выстрел   Esc: вернуться в редактор"
+    const char* hint = game_ && game_->walking()
+                           ? "WASD: идти   Shift: бежать   Пробел: прыжок   Левая кнопка: выстрел   F: летать   Esc: в редактор"
+                       : game_ ? "Правая кнопка мыши + WASD: полёт   Левая кнопка: выстрел   F: идти пешком   Esc: в редактор"
+                             : brush_ ? "Правая кнопка мыши + WASD: полёт   Левая кнопка: менять рельеф   Esc: убрать кисть"
                              : "Правая кнопка мыши + WASD: полёт   Щелчок: выбрать   Ctrl при перетаскивании: шаг";
     overlayText({position.x + margin, position.y + size.y - ImGui::GetFontSize() - margin}, hint);
     ImGui::End();
@@ -785,6 +810,129 @@ void Editor::drawEnvironmentPanel() {
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
     ImGui::PopItemWidth();
     ImGui::End();
+}
+
+void Editor::drawLandscapePanel() {
+    ImGui::Begin(kLandscapePanel);
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.52f);
+    Landscape& landscape = scene_.landscape;
+    const auto newIsland = [&] {
+        landscape.sea = true;
+        landscape.seaLevel = 0.0f;
+        setTerrain(landscape, makeIsland(static_cast<std::uint32_t>(islandSeed_)));
+    };
+    if (!landscape.terrain) {
+        brush_.reset();
+        ImGui::TextWrapped("В этой сцене пока нет ландшафта.");
+        if (ImGui::Button("Создать остров")) {
+            newIsland();
+        }
+        if (ImGui::Button("Создать равнину")) {
+            setTerrain(landscape, Terrain{});
+        }
+    } else {
+        ImGui::SeparatorText("Кисть");
+        const auto choice = [this](const char* label, std::optional<Brush> brush) {
+            if (ImGui::RadioButton(label, brush_ == brush)) {
+                brush_ = brush;
+            }
+        };
+        choice("Выключена", std::nullopt);
+        choice("Поднять", Brush::Raise);
+        choice("Опустить", Brush::Lower);
+        choice("Сгладить", Brush::Smooth);
+        choice("Выровнять", Brush::Flatten);
+        ImGui::SliderFloat("Радиус, м", &brushRadius_, 4.0f, 150.0f, "%.0f",
+                           ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Сила", &brushStrength_, 0.05f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+
+        ImGui::SeparatorText("Природа");
+        ImGui::SliderFloat("Трава", &landscape.grass, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        bool changed = ImGui::SliderFloat("Лес и камни", &landscape.plantDensity, 0.0f, 1.0f, "%.2f",
+                                          ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::Checkbox("Море", &landscape.sea);
+        if (landscape.sea) {
+            changed |= ImGui::DragFloat("Уровень моря, м", &landscape.seaLevel, 0.05f, -100.0f, 300.0f, "%.1f",
+                                        ImGuiSliderFlags_AlwaysClamp);
+        }
+        if (changed) {
+            growPlants(landscape);
+        }
+
+        ImGui::SeparatorText("Новый рельеф");
+        if (ImGui::Button("Другой остров")) {
+            ++islandSeed_;
+            newIsland();
+        }
+        if (ImGui::Button("Равнина")) {
+            setTerrain(landscape, Terrain{});
+        }
+        if (ImGui::Button("Удалить ландшафт")) {
+            landscape = {};
+        }
+    }
+    ImGui::PopItemWidth();
+    ImGui::End();
+}
+
+glm::vec3 Editor::mouseDirection(const ImVec2& position, const ImVec2& size) const {
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const glm::vec2 ndc((mouse.x - position.x) / size.x * 2.0f - 1.0f, 1.0f - (mouse.y - position.y) / size.y * 2.0f);
+    const float tanHalfFov = std::tan(camera_.verticalFov * 0.5f);
+    return glm::normalize(camera_.forward() + camera_.right() * (ndc.x * tanHalfFov * size.x / size.y) +
+                          camera_.up() * (ndc.y * tanHalfFov));
+}
+
+void Editor::useBrush(const ImVec2& position, const ImVec2& size, bool hovered, float frameTime) {
+    const bool wasBrushing = std::exchange(brushing_, false);
+    if (brush_ && !game_ && scene_.landscape.terrain && !cameraController_.looking() && (hovered || wasBrushing)) {
+        const glm::vec3 direction = mouseDirection(position, size);
+        if (const auto distance = scene_.landscape.terrain->raycast(camera_.position, direction)) {
+            const glm::vec3 center = camera_.position + direction * *distance;
+
+            // The circle follows the ground.
+            const glm::mat4 toScreen = camera_.projection(size.x / size.y) * camera_.view();
+            ImDrawList* lines = ImGui::GetWindowDrawList();
+            std::optional<ImVec2> previous;
+            for (int i = 0; i <= 64; ++i) {
+                const float angle = static_cast<float>(i) / 64.0f * 6.2831853f;
+                glm::vec3 point = center + brushRadius_ * glm::vec3(std::cos(angle), 0.0f, std::sin(angle));
+                point.y = scene_.landscape.terrain->height(point.x, point.z) + 0.3f;
+                const glm::vec4 clip = toScreen * glm::vec4(point, 1.0f);
+                if (clip.w <= camera_.nearPlane) {
+                    previous.reset();
+                    continue;
+                }
+                const ImVec2 pixel(position.x + (clip.x / clip.w * 0.5f + 0.5f) * size.x,
+                                   position.y + (clip.y / clip.w * 0.5f + 0.5f) * size.y);
+                if (previous) {
+                    lines->AddLine(*previous, pixel, IM_COL32(255, 190, 60, 255), 2.0f);
+                }
+                previous = pixel;
+            }
+
+            const bool starts = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+            if (starts || (wasBrushing && ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+                if (starts) {
+                    brushLevel_ = center.y;
+                }
+                brushing_ = true;
+                const bool inMetres = *brush_ == Brush::Raise || *brush_ == Brush::Lower;
+                // Large brushes build large hills, in about the same time as small ones build small hills.
+                const float speed = brushStrength_ * (inMetres ? brushRadius_ * 0.8f : 10.0f);
+                Terrain changed = *scene_.landscape.terrain;
+                sculpt(changed, *brush_, {center.x, center.z}, brushRadius_, speed * std::min(frameTime, 0.1f), brushLevel_);
+                scene_.landscape.terrain = std::make_shared<const Terrain>(std::move(changed));
+            }
+        }
+    }
+    if (wasBrushing && !brushing_) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            brushing_ = true; // The mouse is over the sky for a moment.
+        } else {
+            growPlants(scene_.landscape); // Once per stroke, because it takes a while.
+        }
+    }
 }
 
 void Editor::drawDialogs() {

@@ -124,6 +124,19 @@ void Scene::remove(std::uint32_t id) {
     std::erase_if(entities, [id](const Entity& entity) { return entity.id == id; });
 }
 
+void setTerrain(Landscape& landscape, Terrain terrain) {
+    landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
+    growPlants(landscape);
+}
+
+void growPlants(Landscape& landscape) {
+    landscape.plants.reset();
+    if (landscape.terrain) {
+        landscape.plants = std::make_shared<const std::vector<Plant>>(
+            scatterPlants(*landscape.terrain, landscape.sea ? landscape.seaLevel : -1000.0f, landscape.plantDensity));
+    }
+}
+
 Entity* Scene::find(std::uint32_t id) {
     const auto found = std::find_if(entities.begin(), entities.end(), [id](const Entity& e) { return e.id == id; });
     return found == entities.end() ? nullptr : &*found;
@@ -166,6 +179,11 @@ void resize(Entity& entity, const glm::vec3& size) {
 std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
                                 const glm::vec3& direction) {
     std::optional<SceneHit> nearest;
+    if (scene.landscape.terrain) {
+        if (const std::optional<float> distance = scene.landscape.terrain->raycast(origin, direction)) {
+            nearest = SceneHit{0, *distance};
+        }
+    }
     for (const Entity& entity : scene.entities) {
         // Scaling both by the inverse size keeps the ray parameter equal to the world distance.
         const glm::quat toLocal = glm::conjugate(entity.rotation);

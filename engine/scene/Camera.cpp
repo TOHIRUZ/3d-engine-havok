@@ -28,16 +28,32 @@ glm::mat4 Camera::projection(float aspect) const {
     return result;
 }
 
+void lookAround(Camera& camera, const Window& window) {
+    constexpr float kRadiansPerPixel = 0.0025f;
+    constexpr float kMaxPitch = glm::radians(89.0f);
+    const glm::vec2 delta = window.mouseDelta() * kRadiansPerPixel;
+    camera.yaw = std::remainder(camera.yaw - delta.x, glm::two_pi<float>());
+    camera.pitch = glm::clamp(camera.pitch - delta.y, -kMaxPitch, kMaxPitch);
+}
+
+glm::vec2 walkingVelocity(const Camera& camera, const Window& window) {
+    const glm::vec3 right = camera.right();
+    const glm::vec2 side(right.x, right.z);
+    const glm::vec2 ahead(right.z, -right.x);
+    const glm::vec2 direction = ahead * static_cast<float>(window.isDown(Key::W) - window.isDown(Key::S)) +
+                                side * static_cast<float>(window.isDown(Key::D) - window.isDown(Key::A));
+    if (glm::dot(direction, direction) == 0.0f) {
+        return direction;
+    }
+    return glm::normalize(direction) * (window.isDown(Key::Shift) ? 9.0f : 4.5f);
+}
+
 void FlyCameraController::update(Camera& camera, Window& window, float deltaTime, const Permissions& permissions) {
     looking_ = window.isDown(MouseButton::Right) &&
                (looking_ || (permissions.startLooking && window.wasPressed(MouseButton::Right)));
     window.captureCursor(looking_);
     if (looking_) {
-        constexpr float kRadiansPerPixel = 0.0025f;
-        constexpr float kMaxPitch = glm::radians(89.0f);
-        const glm::vec2 delta = window.mouseDelta() * kRadiansPerPixel;
-        camera.yaw = std::remainder(camera.yaw - delta.x, glm::two_pi<float>());
-        camera.pitch = glm::clamp(camera.pitch - delta.y, -kMaxPitch, kMaxPitch);
+        lookAround(camera, window);
     }
     if (!looking_ && !permissions.moveWhenNotLooking) {
         return;

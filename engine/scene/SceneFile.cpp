@@ -115,6 +115,80 @@ Sun sunFromVersion1(const Json& json) {
     return sun;
 }
 
+// Heights are stored in steps of 1/64 metre as text, two bytes each, because a list of numbers
+// would make the file many times larger.
+constexpr float kHeightSteps = 64.0f;
+constexpr float kLowestHeight = -512.0f;
+constexpr std::string_view kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string encodeHeights(const std::vector<float>& heights) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(heights.size() * 2 + 2);
+    for (const float height : heights) {
+        const auto value =
+            static_cast<std::uint32_t>(std::clamp(std::round((height - kLowestHeight) * kHeightSteps), 0.0f, 65535.0f));
+        bytes.push_back(static_cast<std::uint8_t>(value & 255u));
+        bytes.push_back(static_cast<std::uint8_t>(value >> 8));
+    }
+    const std::size_t used = bytes.size();
+    bytes.resize((used + 2) / 3 * 3, 0);
+    std::string text;
+    text.reserve(bytes.size() / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::uint32_t group = static_cast<std::uint32_t>(bytes[i]) << 16 |
+                                    static_cast<std::uint32_t>(bytes[i + 1]) << 8 | bytes[i + 2];
+        for (int shift = 18; shift >= 0; shift -= 6) {
+            text.push_back(kBase64[group >> shift & 63u]);
+        }
+    }
+    // Padding marks the bytes that were added.
+    for (std::size_t i = 0; i < bytes.size() - used; ++i) {
+        text[text.size() - 1 - i] = '=';
+    }
+    return text;
+}
+
+std::vector<float> decodeHeights(const std::string& text) {
+    const std::size_t count = static_cast<std::size_t>(Terrain::kSamples) * Terrain::kSamples;
+    std::vector<float> heights;
+    heights.reserve(count);
+    std::uint32_t bits = 0;
+    int available = 0;
+    for (const char c : text) {
+        const std::size_t value = kBase64.find(c);
+        if (value == std::string_view::npos) {
+            break;
+        }
+        bits = bits << 6 | static_cast<std::uint32_t>(value);
+        available += 6;
+        if (available >= 16) {
+            available -= 16;
+            const std::uint32_t pair = bits >> available & 0xffffu;
+            const std::uint32_t steps = pair >> 8 | (pair & 255u) << 8;
+            heights.push_back(static_cast<float>(steps) / kHeightSteps + kLowestHeight);
+        }
+    }
+    if (heights.size() != count) {
+        throw std::runtime_error("рельеф повреждён");
+    }
+    return heights;
+}
+
+Landscape readLandscape(const Json& json) {
+    Landscape landscape;
+    landscape.sea = json.value("sea", landscape.sea);
+    landscape.seaLevel = std::clamp(json.value("seaLevel", landscape.seaLevel), -400.0f, 600.0f);
+    landscape.grass = std::clamp(json.value("grass", landscape.grass), 0.0f, 1.0f);
+    landscape.plantDensity = std::clamp(json.value("plants", landscape.plantDensity), 0.0f, 1.0f);
+    if (json.contains("heights")) {
+        Terrain terrain;
+        terrain.spacing = std::clamp(json.value("spacing", terrain.spacing), 0.25f, 16.0f);
+        terrain.heights = decodeHeights(json.at("heights").get<std::string>());
+        setTerrain(landscape, std::move(terrain));
+    }
+    return landscape;
+}
+
 Sun readSun(const Json& json) {
     Sun sun;
     sun.time = std::clamp(json.value("time", sun.time), 0.0f, 24.0f);
@@ -149,7 +223,7 @@ std::string sceneToJson(const Scene& scene) {
         }
         objects.push_back(std::move(object));
     }
-    const Json root{{"format", kFormat},
+    Json root{{"format", kFormat},
                     {"version", kVersion},
                     {"sun",
                      {{"time", scene.sun.time},
@@ -159,6 +233,17 @@ std::string sceneToJson(const Scene& scene) {
                     {"visibility", scene.visibility},
                     {"exposure", scene.exposure},
                     {"objects", std::move(objects)}};
+    const Landscape& landscape = scene.landscape;
+    if (landscape.terrain || landscape.sea) {
+        root["landscape"] = {{"sea", landscape.sea},
+                             {"seaLevel", landscape.seaLevel},
+                             {"grass", landscape.grass},
+                             {"plants", landscape.plantDensity}};
+        if (landscape.terrain) {
+            root["landscape"]["spacing"] = landscape.terrain->spacing;
+            root["landscape"]["heights"] = encodeHeights(landscape.terrain->heights);
+        }
+    }
     // Replaces invalid UTF-8 in names instead of failing to save.
     return root.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
 }
@@ -181,6 +266,9 @@ Scene sceneFromJson(std::string_view text) {
         scene.visibility = std::clamp(root.value("visibility", scene.visibility), 10.0f, 1.0e6f);
         const float exposure = version == 1 ? root.value("exposure", 0.65f) / 0.65f : root.value("exposure", 1.0f);
         scene.exposure = std::max(exposure, 0.0f);
+        if (root.contains("landscape")) {
+            scene.landscape = readLandscape(root.at("landscape"));
+        }
         for (const Json& object : root.at("objects")) {
             scene.add(readEntity(object));
         }

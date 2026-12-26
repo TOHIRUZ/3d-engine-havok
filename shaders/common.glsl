@@ -21,6 +21,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 previousViewProjection;
     vec4 viewRect;               // Offset and size of the scene in the window, in pixels.
     uvec4 frameIndex;
+    vec4 terrain;                // Samples per side or zero, their spacing, sea level, amount of grass.
+    vec4 time;                   // Seconds since the start.
 } frame;
 
 const uint ALPHA_OPAQUE = 0u;
@@ -33,9 +35,27 @@ struct Instance {
     vec4 emissiveNormalScale;
     vec4 surface;   // Roughness, metallic, occlusion strength, alpha cutoff.
     uvec4 textures; // Base color, normal, metallic-roughness, emissive.
-    uvec4 more;     // Occlusion texture, grid flag, alpha mode.
+    uvec4 more;     // Occlusion texture, flags, alpha mode.
 };
+
+const uint FLAG_GRID = 1u;
+const uint FLAG_TERRAIN = 2u;
+const uint FLAG_FOLIAGE = 4u;
 
 layout(set = 0, binding = 1, std430) readonly buffer Instances {
     Instance instances[];
 };
+
+// Every pass draws only what it can see, so its instances are looked up in a list.
+layout(set = 0, binding = 8, std430) readonly buffer VisibleInstances {
+    uint visibleInstances[];
+};
+#define INSTANCE_INDEX visibleInstances[gl_InstanceIndex]
+
+// Leaves tremble in the wind.
+vec3 windOffset(vec3 world) {
+    float phase = dot(world, vec3(1.3, 0.7, 1.1));
+    float gust = 0.5 + 0.5 * sin(frame.time.x * 0.7 + dot(world.xz, vec2(0.05, 0.03)));
+    return vec3(sin(frame.time.x * 2.1 + phase), 0.4 * sin(frame.time.x * 2.7 + phase * 1.7), cos(frame.time.x * 1.9 + phase)) *
+           (0.02 + 0.05 * gust);
+}

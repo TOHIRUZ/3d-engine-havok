@@ -15,6 +15,7 @@ namespace engine {
 class GlobalIllumination {
 public:
     static constexpr std::uint32_t kGrids = 4;
+    static constexpr std::uint32_t kResolution = 128; // Voxels along each side of a grid.
 
     explicit GlobalIllumination(const VulkanDevice& device);
     ~GlobalIllumination();

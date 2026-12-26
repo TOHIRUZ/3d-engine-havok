@@ -8,6 +8,6 @@ layout(location = 0) in vec3 inPosition;
 invariant gl_Position;
 
 void main() {
-    vec4 world = instances[gl_InstanceIndex].model * vec4(inPosition, 1.0);
+    vec4 world = instances[INSTANCE_INDEX].model * vec4(inPosition, 1.0);
     gl_Position = frame.viewProjection * world;
 }

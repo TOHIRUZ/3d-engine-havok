@@ -7,7 +7,9 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
+#include <utility>
 
 namespace engine {
 
@@ -33,6 +35,8 @@ struct Surface {
     float alphaCutoff = 0.5f;
     bool doubleSided = false;
     bool grid = false;
+    bool terrain = false; // Ground whose look depends on height and slope.
+    bool foliage = false; // Leaves: moved by the wind and lit from both sides.
     TextureHandle baseColorTexture;
     TextureHandle normalTexture;
     TextureHandle metallicRoughnessTexture;
@@ -48,6 +52,14 @@ struct ViewRect {
     int height = 0;
 };
 
+// What nature adds to a view without being drawn as meshes.
+struct Surroundings {
+    bool sea = false;
+    float seaLevel = 0.0f;
+    float grass = 0.0f; // Grows on the terrain; from 0 to 1.
+    float time = 0.0f;  // Seconds, moves wind and waves.
+};
+
 struct RendererConfig {
     bool validation = false;
     bool vsync = true;
@@ -61,10 +73,17 @@ public:
     ~Renderer();
 
     MeshHandle createMesh(const MeshData& data);
+    MeshHandle reserveMesh(); // Empty until updateMeshes().
+    // Replaces the geometry of existing meshes. An empty mesh is allowed and draws nothing.
+    // Waits for the graphics card, so it is not meant for every frame.
+    void updateMeshes(std::span<const std::pair<MeshHandle, MeshData>> meshes);
     TextureHandle createTexture(const TextureData& texture);
 
     // Queues a mesh for the next render() call.
     void draw(MeshHandle mesh, const glm::mat4& transform, const Surface& surface);
+    // Heights as in world/Terrain.h, for grass and the depth of the sea. Empty for no landscape.
+    void setTerrainHeights(std::span<const float> heights, int samplesPerSide, float spacing);
+    void setSurroundings(const Surroundings& surroundings);
     // Light bouncing between surfaces. On by default; turning it off helps slow graphics cards.
     void setGlobalIllumination(bool enabled);
 
