@@ -4,6 +4,7 @@
 #include "world/Terrain.h"
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace engine {
@@ -28,8 +29,15 @@ struct Plant {
     std::uint8_t variant = 0;
 };
 
+// Circle on the ground where nothing grows.
+struct Clearing {
+    glm::vec2 center{0.0f};
+    float radius = 0.0f;
+};
+
 // Spreads plants and rocks over the land above the sea. The result only depends on the
 // arguments, so that a scene does not have to store it. Density goes from 0 to 1.
-std::vector<Plant> scatterPlants(const Terrain& terrain, float seaLevel, float density);
+std::vector<Plant> scatterPlants(const Terrain& terrain, float seaLevel, float density,
+                                 std::span<const Clearing> clearings = {});
 
 } // namespace engine

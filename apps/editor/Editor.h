@@ -103,6 +103,7 @@ private:
     float brushLevel_ = 0.0f; // Height where a Flatten stroke began.
     bool brushing_ = false;
     int islandSeed_ = 7;
+    std::vector<engine::Entity> built_; // What stood in the way of plants when they last grew.
 
     // Angles shown in the properties panel. A rotation has many equivalent angles, so they are
     // kept while the rotation itself has not been changed elsewhere.

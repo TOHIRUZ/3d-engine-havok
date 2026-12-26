@@ -370,7 +370,8 @@ PlantModel makePlant(PlantKind kind, int variant) {
     return plant;
 }
 
-std::vector<Plant> scatterPlants(const Terrain& terrain, float seaLevel, float density) {
+std::vector<Plant> scatterPlants(const Terrain& terrain, float seaLevel, float density,
+                                 std::span<const Clearing> clearings) {
     constexpr float kCell = 6.5f;
     std::vector<Plant> plants;
     const int cells = static_cast<int>(terrain.halfSize() / kCell) - 1;
@@ -400,7 +401,14 @@ std::vector<Plant> scatterPlants(const Terrain& terrain, float seaLevel, float d
             } else {
                 continue;
             }
-            plants.push_back(plant);
+            // Crowns reach further than the trunk.
+            const float room = plant.kind == PlantKind::Broadleaf || plant.kind == PlantKind::Conifer ? 2.5f : 0.8f;
+            const bool blocked = std::any_of(clearings.begin(), clearings.end(), [&](const Clearing& clearing) {
+                return glm::distance(clearing.center, place) < clearing.radius + room * plant.scale;
+            });
+            if (!blocked) {
+                plants.push_back(plant);
+            }
         }
     }
     return plants;

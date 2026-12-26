@@ -124,19 +124,6 @@ void Scene::remove(std::uint32_t id) {
     std::erase_if(entities, [id](const Entity& entity) { return entity.id == id; });
 }
 
-void setTerrain(Landscape& landscape, Terrain terrain) {
-    landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
-    growPlants(landscape);
-}
-
-void growPlants(Landscape& landscape) {
-    landscape.plants.reset();
-    if (landscape.terrain) {
-        landscape.plants = std::make_shared<const std::vector<Plant>>(
-            scatterPlants(*landscape.terrain, landscape.sea ? landscape.seaLevel : -1000.0f, landscape.plantDensity));
-    }
-}
-
 Entity* Scene::find(std::uint32_t id) {
     const auto found = std::find_if(entities.begin(), entities.end(), [id](const Entity& e) { return e.id == id; });
     return found == entities.end() ? nullptr : &*found;
@@ -154,6 +141,30 @@ Lighting Scene::lighting() const {
     result.clouds = clouds;
     result.exposure = exposure;
     return result;
+}
+
+void setTerrain(Scene& scene, Terrain terrain) {
+    scene.landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
+    growPlants(scene);
+}
+
+void growPlants(Scene& scene) {
+    Landscape& landscape = scene.landscape;
+    landscape.plants.reset();
+    if (!landscape.terrain) {
+        return;
+    }
+    std::vector<Clearing> clearings;
+    for (const Entity& entity : scene.entities) {
+        const float radius = glm::length(glm::vec2(entity.size.x, entity.size.z)) * 0.5f;
+        // Something that large is a floor or a wall around everything.
+        constexpr float kLargest = 80.0f;
+        if (!entity.dynamic && radius < kLargest) {
+            clearings.push_back({{entity.position.x, entity.position.z}, radius});
+        }
+    }
+    landscape.plants = std::make_shared<const std::vector<Plant>>(scatterPlants(
+        *landscape.terrain, landscape.sea ? landscape.seaLevel : -1000.0f, landscape.plantDensity, clearings));
 }
 
 glm::mat4 transformMatrix(const Entity& entity) {

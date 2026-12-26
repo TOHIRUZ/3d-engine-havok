@@ -48,8 +48,8 @@ struct Sun {
 // Unit vector towards the sun; it points below the horizon at night.
 glm::vec3 directionToSun(const Sun& sun);
 
-// The ground, plants and sea. Change it with the functions below, which keep the plants on the
-// ground. Terrain and plants are shared between copies of a scene, which keeps undo cheap.
+// The ground, plants and sea. Change it with setTerrain() and growPlants(), which keep the plants
+// on the ground. Terrain and plants are shared between copies of a scene, which keeps undo cheap.
 struct Landscape {
     std::shared_ptr<const Terrain> terrain; // Null when the scene has no landscape.
     std::shared_ptr<const std::vector<Plant>> plants;
@@ -64,9 +64,6 @@ struct Landscape {
                plantDensity == other.plantDensity;
     }
 };
-void setTerrain(Landscape& landscape, Terrain terrain);
-// Spreads the plants again, after a change of the ground, the sea level or the density.
-void growPlants(Landscape& landscape);
 
 struct Scene {
     std::vector<Entity> entities;
@@ -88,6 +85,11 @@ struct Scene {
                clouds == other.clouds && exposure == other.exposure;
     }
 };
+
+void setTerrain(Scene& scene, Terrain terrain);
+// Spreads the plants again, after a change of the ground, the sea level or the density, or when
+// something was built in the forest.
+void growPlants(Scene& scene);
 
 glm::mat4 transformMatrix(const Entity& entity);
 

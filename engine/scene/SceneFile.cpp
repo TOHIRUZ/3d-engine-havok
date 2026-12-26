@@ -184,7 +184,7 @@ Landscape readLandscape(const Json& json) {
         Terrain terrain;
         terrain.spacing = std::clamp(json.value("spacing", terrain.spacing), 0.25f, 16.0f);
         terrain.heights = decodeHeights(json.at("heights").get<std::string>());
-        setTerrain(landscape, std::move(terrain));
+        landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
     }
     return landscape;
 }
@@ -274,6 +274,7 @@ Scene sceneFromJson(std::string_view text) {
         for (const Json& object : root.at("objects")) {
             scene.add(readEntity(object));
         }
+        growPlants(scene);
         return scene;
     } catch (const nlohmann::json::exception& error) {
         throw std::runtime_error(std::string("файл сцены повреждён: ") + error.what());

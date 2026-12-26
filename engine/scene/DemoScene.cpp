@@ -56,7 +56,7 @@ Camera makeStartCamera(const Scene& scene) {
 Scene makeIslandScene(std::uint32_t seed) {
     Scene scene;
     scene.landscape.sea = true;
-    setTerrain(scene.landscape, makeIsland(seed));
+    setTerrain(scene, makeIsland(seed));
     scene.visibility = 3500.0f;
     scene.sun.time = 9.5f;
     scene.sun.heading = 25.0f;

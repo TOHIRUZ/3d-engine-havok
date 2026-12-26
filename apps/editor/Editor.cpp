@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
@@ -100,6 +101,14 @@ void Editor::frame(double frameTime) {
 
     // Dragging a slider or a handle becomes a single undo step when it is released.
     if (!game_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !brushing_) {
+        // Trees make room for what was built between them.
+        std::vector<Entity> built;
+        std::copy_if(scene_.entities.begin(), scene_.entities.end(), std::back_inserter(built),
+                     [](const Entity& entity) { return !entity.dynamic; });
+        if (scene_.landscape.terrain && built != built_) {
+            growPlants(scene_);
+        }
+        built_ = std::move(built);
         history_.track(scene_);
     }
     updateTitle();
@@ -820,13 +829,13 @@ void Editor::drawLandscapePanel() {
     const auto newIsland = [&] {
         landscape.sea = true;
         landscape.seaLevel = 0.0f;
-        setTerrain(landscape, makeIsland(static_cast<std::uint32_t>(islandSeed_)));
+        setTerrain(scene_, makeIsland(static_cast<std::uint32_t>(islandSeed_)));
         camera_ = makeStartCamera(scene_); // The old place may be inside a mountain now.
     };
-    const auto newPlain = [&landscape] {
+    const auto newPlain = [this] {
         Terrain plain;
         std::fill(plain.heights.begin(), plain.heights.end(), -0.1f); // Just below a floor at zero.
-        setTerrain(landscape, std::move(plain));
+        setTerrain(scene_, std::move(plain));
     };
     if (!landscape.terrain) {
         brush_.reset();
@@ -863,7 +872,7 @@ void Editor::drawLandscapePanel() {
                                         ImGuiSliderFlags_AlwaysClamp);
         }
         if (changed) {
-            growPlants(landscape);
+            growPlants(scene_);
         }
 
         ImGui::SeparatorText("Новый рельеф");
@@ -945,7 +954,7 @@ void Editor::useBrush(const ImVec2& position, const ImVec2& size, bool hovered, 
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             brushing_ = true; // The mouse is over the sky for a moment.
         } else {
-            growPlants(scene_.landscape); // Once per stroke, because it takes a while.
+            growPlants(scene_); // Once per stroke, because it takes a while.
         }
     }
 }
