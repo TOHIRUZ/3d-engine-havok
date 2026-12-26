@@ -474,6 +474,25 @@ void walkerFollowsTheGround() {
     CHECK(walker->position().y > 0.9f);
 }
 
+void lightThingsFloat() {
+    const auto world = createPhysicsWorld();
+    world->setWaterLevel(10.0f);
+    BodyDesc wood;
+    wood.position = {0, 12, 0};
+    wood.density = 400;
+    BodyDesc stone = wood;
+    stone.position = {5, 12, 0};
+    stone.density = 2500;
+    const BodyId floating = world->createBody(wood);
+    const BodyId sinking = world->createBody(stone);
+    for (int i = 0; i < 600; ++i) {
+        world->step(kStep);
+    }
+    // A cube with 40 % of the density of water has 40 % of its height below the surface.
+    CHECK(near(world->transform(floating).position.y, 10.1f, 0.2f));
+    CHECK(world->transform(sinking).position.y < 0.0f);
+}
+
 void landscapeHoldsThings() {
     Scene scene = makeIslandScene();
     const Terrain& terrain = *scene.landscape.terrain;
@@ -527,6 +546,7 @@ int main() {
     modelsTakePartInTheGame();
     historyUndoesAndRedoes();
     walkerFollowsTheGround();
+    lightThingsFloat();
     landscapeHoldsThings();
     brushesShapeTheGround();
     sceneSurvivesSaving();

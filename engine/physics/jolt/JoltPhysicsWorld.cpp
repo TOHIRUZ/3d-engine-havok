@@ -9,6 +9,7 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -256,11 +258,16 @@ public:
 
     void destroyBody(BodyId body) override { removeBody(JPH::BodyID(body.value)); }
 
+    void setWaterLevel(float height) override { waterLevel_ = height; }
+
     std::unique_ptr<Walker> createWalker(const glm::vec3& feet) override {
         return std::make_unique<JoltWalker>(system_, tempAllocator_, feet);
     }
 
     void step(float deltaTime) override {
+        if (waterLevel_) {
+            applyBuoyancy(deltaTime);
+        }
         const JPH::EPhysicsUpdateError error = system_.Update(deltaTime, 1, &tempAllocator_, &jobs_);
         if (error != JPH::EPhysicsUpdateError::None && !overflowReported_) {
             overflowReported_ = true;
@@ -284,6 +291,25 @@ public:
     }
 
 private:
+    void applyBuoyancy(float deltaTime) {
+        constexpr float kWaterDensity = 1000.0f;
+        system_.GetActiveBodies(JPH::EBodyType::RigidBody, activeBodies_);
+        const JPH::BodyLockInterface& locks = system_.GetBodyLockInterface();
+        for (const JPH::BodyID& id : activeBodies_) {
+            JPH::BodyLockWrite lock(locks, id);
+            if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceBounds().mMin.GetY() > *waterLevel_) {
+                continue;
+            }
+            JPH::Body& body = lock.GetBody();
+            const float volume = body.GetShape()->GetVolume();
+            if (volume > 0.0f) {
+                body.ApplyBuoyancyImpulse(JPH::RVec3(0, *waterLevel_, 0), JPH::Vec3::sAxisY(),
+                                          kWaterDensity * volume * body.GetMotionProperties()->GetInverseMass(), 0.6f, 0.05f,
+                                          JPH::Vec3::sZero(), system_.GetGravity(), deltaTime);
+            }
+        }
+    }
+
     void removeBody(const JPH::BodyID& body) {
         JPH::BodyInterface& bodies = system_.GetBodyInterface();
         bodies.RemoveBody(body);
@@ -298,6 +324,8 @@ private:
     ObjectPairFilter objectPairs_;
     JPH::PhysicsSystem system_;
     bool overflowReported_ = false;
+    std::optional<float> waterLevel_;
+    JPH::BodyIDVector activeBodies_;
 };
 
 } // namespace

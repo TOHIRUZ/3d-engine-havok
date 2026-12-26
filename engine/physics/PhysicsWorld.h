@@ -97,6 +97,8 @@ public:
     virtual BodyId createBody(const BodyDesc& desc) = 0;
     virtual void destroyBody(BodyId body) = 0;
 
+    // Fills everything below this height with water, in which light things float.
+    virtual void setWaterLevel(float height) = 0;
     virtual std::unique_ptr<Walker> createWalker(const glm::vec3& feet) = 0;
 
     virtual void step(float deltaTime) = 0;

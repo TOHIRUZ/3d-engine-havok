@@ -57,10 +57,11 @@ SceneRuntime::SceneRuntime(const Scene& scene, ModelLibrary& models) {
     config.maxBodies =
         std::max(config.maxBodies, static_cast<std::uint32_t>(scene.entities.size() + plants) + 4096);
     physics_ = createPhysicsWorld(config);
-    terrain_ = scene.landscape.terrain;
     if (scene.landscape.sea) {
         waterLevel_ = scene.landscape.seaLevel;
+        physics_->setWaterLevel(waterLevel_);
     }
+    terrain_ = scene.landscape.terrain;
     if (const auto& terrain = scene.landscape.terrain) {
         BodyDesc ground;
         ground.shape = HeightFieldShape{terrain->heights, Terrain::kSamples, terrain->spacing};
