@@ -857,7 +857,7 @@ private:
         uniforms.frameIndex.x = frameCount_++;
         uniforms.terrain = {terrainSamples_, terrainSpacing_, surroundings_.sea ? surroundings_.seaLevel : -1000.0f,
                             surroundings_.grass};
-        uniforms.time.x = surroundings_.time;
+        uniforms.time = {surroundings_.time, lighting.clouds, 0.0f, 0.0f};
         std::memcpy(frame.uniforms.mapped, &uniforms, sizeof(uniforms));
 
         std::array<Volume, kPasses> volumes;
@@ -1002,7 +1002,7 @@ private:
         }
         constexpr int kTiles = 8;
         constexpr std::uint32_t kClumps = 25 * 25;
-        constexpr std::uint32_t kVertices = 4 * 9;
+        constexpr std::uint32_t kVertices = 9 * 9; // Nine blades of three triangles.
         constexpr float kTileSize = 10.0f;
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, grassPipeline_);
         for (int tile = 0; tile < kTiles * kTiles; ++tile) {

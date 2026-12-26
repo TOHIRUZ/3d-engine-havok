@@ -14,6 +14,11 @@ float noise(vec2 p) {
     return mix(mix(hash(cell), hash(cell + vec2(1, 0)), f.x), mix(hash(cell + vec2(0, 1)), hash(cell + vec2(1, 1)), f.x), f.y);
 }
 
+// Two layers at different angles, so that the grid of the noise does not show.
+float roughNoise(vec2 p) {
+    return 0.55 * noise(mat2(0.8, 0.6, -0.6, 0.8) * p) + 0.45 * noise(mat2(0.6, -0.8, 0.8, 0.6) * p * 2.37 + 19.7);
+}
+
 struct Ground {
     vec3 color;
     float roughness;

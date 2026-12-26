@@ -153,6 +153,32 @@ TextureData barkTexture(const glm::vec3& color, std::uint32_t seed) {
     return texture;
 }
 
+TextureData rockTexture(std::uint32_t seed) {
+    constexpr int kSize = 256;
+    TextureData texture{kSize, kSize, true, {}};
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            // Mirrored, so that the picture repeats without a seam.
+            const glm::vec2 p = glm::abs(glm::vec2(x, y) / static_cast<float>(kSize) - 0.5f) * 2.0f;
+            const glm::vec2 turned(p.x * 0.8f - p.y * 0.6f, p.x * 0.6f + p.y * 0.8f);
+            float shade = 0.0f;
+            for (std::uint32_t octave = 0; octave < 5; ++octave) {
+                const float scale = static_cast<float>(1u << octave);
+                shade += (valueNoise(turned * 5.0f * scale + 20.0f, seed + octave) - 0.5f) / std::sqrt(scale);
+            }
+            const float crack = std::abs(valueNoise(turned * 4.0f + 50.0f, seed + 9) - 0.5f) < 0.015f ? 0.6f : 1.0f;
+            const float moss = glm::smoothstep(0.62f, 0.75f, valueNoise(p * 3.0f + 90.0f, seed + 10));
+            const glm::vec3 color = glm::mix(glm::vec3(0.5f, 0.48f, 0.45f), glm::vec3(0.4f, 0.42f, 0.28f), moss) *
+                                    (0.95f + 0.45f * shade) * crack;
+            for (int c = 0; c < 3; ++c) {
+                texture.pixels.push_back(static_cast<std::uint8_t>(std::clamp(color[c], 0.0f, 1.0f) * 255.0f));
+            }
+            texture.pixels.push_back(255);
+        }
+    }
+    return texture;
+}
+
 ModelPart barkPart() {
     ModelPart part;
     part.material.metallic = 0.0f;
@@ -227,7 +253,7 @@ void makeBroadleaf(PlantModel& plant, Random& random) {
     plant.detailed = {std::move(bark), std::move(leaves)};
     plant.simple = {std::move(simpleBark), std::move(simpleLeaves)};
     plant.textures.push_back(barkTexture({0.42f, 0.34f, 0.27f}, random()));
-    plant.textures.push_back(leafTexture(random, glm::vec3(0.4f, 0.52f, 0.2f) * between(random, 0.85f, 1.1f)));
+    plant.textures.push_back(leafTexture(random, glm::vec3(0.36f, 0.45f, 0.2f) * between(random, 0.85f, 1.1f)));
 }
 
 void makeConifer(PlantModel& plant, Random& random) {
@@ -276,7 +302,7 @@ void makeBush(PlantModel& plant, Random& random) {
     plant.detailed = {std::move(bark), std::move(leaves)};
     plant.simple = {std::move(simpleLeaves)};
     plant.textures.push_back(barkTexture({0.36f, 0.28f, 0.2f}, random()));
-    plant.textures.push_back(leafTexture(random, glm::vec3(0.36f, 0.46f, 0.18f) * between(random, 0.85f, 1.1f)));
+    plant.textures.push_back(leafTexture(random, glm::vec3(0.34f, 0.41f, 0.18f) * between(random, 0.85f, 1.1f)));
 }
 
 void makeRock(PlantModel& plant, Random& random) {
@@ -327,7 +353,7 @@ void makeRock(PlantModel& plant, Random& random) {
     };
     plant.detailed = {rock(36, 22)};
     plant.simple = {rock(12, 8)};
-    plant.textures.push_back(barkTexture({0.46f, 0.44f, 0.41f}, seed));
+    plant.textures.push_back(rockTexture(seed));
 }
 
 } // namespace

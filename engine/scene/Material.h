@@ -22,6 +22,7 @@ struct Lighting {
     glm::vec3 moonIlluminance{0.0f};
     float fogDensity = 0.0015f; // Fraction of light lost per metre at ground level.
     float fogHeight = 60.0f;    // Metres in which the haze gets about three times thinner.
+    float clouds = 0.0f;        // How much of the sky they cover, from 0 to 1.
     float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
 
     bool operator==(const Lighting&) const = default;

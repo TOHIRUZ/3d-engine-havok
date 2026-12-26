@@ -94,16 +94,14 @@ void main() {
     if ((instance.more.y & FLAG_TERRAIN) != 0u) {
         Ground ground = groundAt(inWorldPosition, faceNormal.y);
         float away = distance(inWorldPosition, frame.cameraPositionExposure.xyz);
-        float variation = 0.75 + 0.5 * noise(inWorldPosition.xz * 3.7 + inWorldPosition.y * 2.9);
+        float variation = 0.72 + 0.56 * roughNoise(inWorldPosition.xz * 3.1 + inWorldPosition.y * 2.9);
         baseColor = ground.color * mix(variation, 1.0, smoothstep(30.0, 120.0, away));
         roughness = ground.roughness;
         float strength = ground.bumps * (1.0 - smoothstep(20.0, 90.0, away));
         if (strength > 0.0) {
             vec2 p = inWorldPosition.xz * 2.3 + inWorldPosition.y * vec2(1.7, 1.3);
             const float E = 0.15;
-            vec2 slope = vec2(noise(p + vec2(E, 0.0)), noise(p + vec2(0.0, E))) - noise(p);
-            p *= 3.1;
-            slope += 0.4 * (vec2(noise(p + vec2(E, 0.0)), noise(p + vec2(0.0, E))) - noise(p));
+            vec2 slope = 1.4 * (vec2(roughNoise(p + vec2(E, 0.0)), roughNoise(p + vec2(0.0, E))) - roughNoise(p));
             normal = normalize(normal - vec3(slope.x, 0.0, slope.y) / E * 0.25 * strength);
         }
     }

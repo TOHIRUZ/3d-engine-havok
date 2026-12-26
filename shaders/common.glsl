@@ -22,7 +22,7 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     vec4 viewRect;               // Offset and size of the scene in the window, in pixels.
     uvec4 frameIndex;
     vec4 terrain;                // Samples per side or zero, their spacing, sea level, amount of grass.
-    vec4 time;                   // Seconds since the start.
+    vec4 time;                   // Seconds since the start, amount of clouds.
 } frame;
 
 const uint ALPHA_OPAQUE = 0u;

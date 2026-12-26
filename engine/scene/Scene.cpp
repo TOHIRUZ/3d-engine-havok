@@ -151,6 +151,7 @@ Lighting Scene::lighting() const {
     result.directionToMoon = -result.directionToSun;
     result.moonIlluminance = glm::vec3(0.62f, 0.76f, 1.0f) * (sun.intensity * 0.012f);
     result.fogDensity = 3.0f / visibility; // exp(-3) leaves 5 % of the light.
+    result.clouds = clouds;
     result.exposure = exposure;
     return result;
 }

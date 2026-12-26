@@ -73,6 +73,7 @@ struct Scene {
     Landscape landscape;
     Sun sun;
     float visibility = 2000.0f; // Metres after which haze hides nearly everything.
+    float clouds = 0.4f;        // How much of the sky they cover, from 0 to 1.
     float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
     std::uint32_t nextId = 1;
 
@@ -84,7 +85,7 @@ struct Scene {
     // Compares the content; nextId is bookkeeping.
     bool operator==(const Scene& other) const {
         return entities == other.entities && landscape == other.landscape && sun == other.sun && visibility == other.visibility &&
-               exposure == other.exposure;
+               clouds == other.clouds && exposure == other.exposure;
     }
 };
 

@@ -805,6 +805,7 @@ void Editor::drawEnvironmentPanel() {
     ImGui::SeparatorText("Воздух");
     ImGui::SliderFloat("Видимость, м", &scene_.visibility, 50.0f, 50000.0f, "%.0f",
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("Облака", &scene_.clouds, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("Камера");
     ImGui::SliderFloat("Экспозиция", &scene_.exposure, 0.05f, 3.0f, "%.2f",
                        ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);

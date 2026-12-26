@@ -231,6 +231,7 @@ std::string sceneToJson(const Scene& scene) {
                       {"color", toJson(scene.sun.color)},
                       {"intensity", scene.sun.intensity}}},
                     {"visibility", scene.visibility},
+                    {"clouds", scene.clouds},
                     {"exposure", scene.exposure},
                     {"objects", std::move(objects)}};
     const Landscape& landscape = scene.landscape;
@@ -264,6 +265,7 @@ Scene sceneFromJson(std::string_view text) {
         scene.sun.color = glm::clamp(scene.sun.color, 0.0f, 1.0f);
         scene.sun.intensity = std::max(scene.sun.intensity, 0.0f);
         scene.visibility = std::clamp(root.value("visibility", scene.visibility), 10.0f, 1.0e6f);
+        scene.clouds = std::clamp(root.value("clouds", scene.clouds), 0.0f, 1.0f);
         const float exposure = version == 1 ? root.value("exposure", 0.65f) / 0.65f : root.value("exposure", 1.0f);
         scene.exposure = std::max(exposure, 0.0f);
         if (root.contains("landscape")) {
