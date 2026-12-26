@@ -1,10 +1,17 @@
 #include "core/FixedTimestep.h"
+#include "core/History.h"
 #include "physics/PhysicsWorld.h"
 #include "renderer/Mesh.h"
 #include "scene/Camera.h"
+#include "scene/DemoScene.h"
+#include "scene/SceneFile.h"
+#include "scene/SceneRuntime.h"
 
 #include <cmath>
+#include <filesystem>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 
 using namespace engine;
 
@@ -151,7 +158,7 @@ void cameraProjectsWithReversedDepth() {
 }
 
 void meshesFaceOutwards() {
-    for (const MeshData& mesh : {makeCube(), makeSphere()}) {
+    for (const MeshData& mesh : {makeCube(), makeSphere(), makeCylinder()}) {
         CHECK(!mesh.indices.empty() && mesh.indices.size() % 3 == 0);
         bool outwards = true;
         for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
@@ -164,9 +171,137 @@ void meshesFaceOutwards() {
     }
 }
 
+void historyUndoesAndRedoes() {
+    History<int> history(1, 3);
+    CHECK(!history.canUndo() && !history.canRedo());
+    history.track(1);
+    CHECK(!history.canUndo());
+    history.track(2);
+    history.track(3);
+    CHECK(history.undo() == 2);
+    CHECK(history.undo() == 1);
+    CHECK(history.undo() == 1);
+    CHECK(history.redo() == 2);
+    history.track(4); // Editing after an undo drops the undone state 3.
+    CHECK(!history.canRedo());
+    CHECK(history.undo() == 2);
+    history.redo();
+    history.track(5); // The limit of three drops the oldest state.
+    history.undo();
+    history.undo();
+    CHECK(!history.canUndo() && history.redo() == 4);
+}
+
+void sceneSurvivesSaving() {
+    const Scene scene = makeDemoScene();
+    CHECK(sceneFromJson(sceneToJson(scene)) == scene);
+    Scene edited = scene;
+    edited.remove(edited.add({}));
+    CHECK(edited == scene);
+    edited.sun.elevation = 10;
+    CHECK(!(edited == scene));
+
+    const auto path = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка сцены.json");
+    saveScene(scene, path);
+    saveScene(scene, path); // Replacing an existing file must work as well.
+    CHECK(loadScene(path) == scene);
+    std::filesystem::remove(path);
+}
+
+void badSceneFilesAreRejected() {
+    const auto rejected = [](const char* text) {
+        try {
+            sceneFromJson(text);
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+    CHECK(rejected(""));
+    CHECK(rejected("[]"));
+    CHECK(rejected("{}"));
+    CHECK(rejected(R"({"format":"engine-scene","version":99,"objects":[]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"torus"}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","position":"here"}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","rotation":[0,0,0,0]}]})"));
+    // Missing values fall back to defaults and impossible ones are limited.
+    const Scene scene =
+        sceneFromJson(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","size":[-1,0,2]}]})");
+    CHECK(scene.entities.size() == 1 && scene.entities[0].size == glm::vec3(0.01f, 0.01f, 2.0f));
+}
+
+void raycastFindsNearestEntity() {
+    Scene scene;
+    Entity entity;
+    entity.position = {0, 0, -10};
+    const auto far = scene.add(entity);
+    entity.shape = Shape::Sphere;
+    entity.position = {0, 0, -5};
+    entity.size = glm::vec3(2.0f);
+    const auto sphere = scene.add(entity);
+    const auto hit = raycast(scene, {}, {0, 0, -1});
+    CHECK(hit && hit->entity == sphere && near(hit->distance, 4.0f, 1e-4f));
+    CHECK(!raycast(scene, {}, {0, 0, 1}));
+    CHECK(raycast(scene, {0, 0, -5}, {0, 0, -1})->entity == far); // Starts inside the sphere.
+
+    Scene cylinders;
+    entity.shape = Shape::Cylinder;
+    entity.position = {0, 0, 0};
+    entity.size = {2, 4, 2};
+    cylinders.add(entity);
+    CHECK(near(raycast(cylinders, {5, 0, 0}, {-1, 0, 0})->distance, 4.0f, 1e-4f));
+    CHECK(near(raycast(cylinders, {0.5f, 10, 0}, {0, -1, 0})->distance, 8.0f, 1e-4f));
+    CHECK(!raycast(cylinders, {0.9f, 10, 0.9f}, {0, -1, 0})); // Inside the bounding box only.
+
+    Scene rotated;
+    entity.shape = Shape::Box;
+    entity.size = {1, 1, 10};
+    entity.rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
+    rotated.add(entity);
+    CHECK(near(raycast(rotated, {4, 0, 5}, {0, 0, -1})->distance, 4.5f, 1e-4f));
+}
+
+void resizeKeepsShapesValid() {
+    Entity sphere;
+    sphere.shape = Shape::Sphere;
+    resize(sphere, {1, 3, 1});
+    CHECK(sphere.size == glm::vec3(3.0f));
+    Entity cylinder;
+    cylinder.shape = Shape::Cylinder;
+    resize(cylinder, {1, 5, 2});
+    CHECK(cylinder.size == glm::vec3(2, 5, 2));
+    Entity box;
+    resize(box, {0, -2, 3});
+    CHECK(box.size == glm::vec3(0.01f, 2, 3));
+}
+
+void gameLeavesSceneUntouched() {
+    Scene scene = makeEmptyScene();
+    Entity barrel;
+    barrel.shape = Shape::Cylinder;
+    barrel.size = {1, 2, 1};
+    barrel.position = {0, 5, 0};
+    barrel.dynamic = true;
+    scene.add(barrel);
+    const Scene before = scene;
+    SceneRuntime game(scene);
+    for (int i = 0; i < 300; ++i) {
+        game.update(1.0 / 60.0);
+    }
+    CHECK(near(game.transform(1).position.y, 1.0f, 0.03f)); // Landed standing.
+    CHECK(near(game.transform(0).position.y, -0.5f, 0.0f));
+    CHECK(scene == before);
+}
+
 } // namespace
 
 int main() {
+    historyUndoesAndRedoes();
+    sceneSurvivesSaving();
+    badSceneFilesAreRejected();
+    raycastFindsNearestEntity();
+    resizeKeepsShapesValid();
+    gameLeavesSceneUntouched();
     boxFallsAndComesToRest();
     stackStaysStanding();
     fastBodyDoesNotPassThroughThinWall();

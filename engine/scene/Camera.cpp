@@ -28,15 +28,19 @@ glm::mat4 Camera::projection(float aspect) const {
     return result;
 }
 
-void FlyCameraController::update(Camera& camera, Window& window, float deltaTime) {
-    const bool looking = window.isDown(MouseButton::Right);
-    window.captureCursor(looking);
-    if (looking) {
+void FlyCameraController::update(Camera& camera, Window& window, float deltaTime, const Permissions& permissions) {
+    looking_ = window.isDown(MouseButton::Right) &&
+               (looking_ || (permissions.startLooking && window.wasPressed(MouseButton::Right)));
+    window.captureCursor(looking_);
+    if (looking_) {
         constexpr float kRadiansPerPixel = 0.0025f;
         constexpr float kMaxPitch = glm::radians(89.0f);
         const glm::vec2 delta = window.mouseDelta() * kRadiansPerPixel;
         camera.yaw = std::remainder(camera.yaw - delta.x, glm::two_pi<float>());
         camera.pitch = glm::clamp(camera.pitch - delta.y, -kMaxPitch, kMaxPitch);
+    }
+    if (!looking_ && !permissions.moveWhenNotLooking) {
+        return;
     }
     speed_ = glm::clamp(speed_ * std::pow(1.2f, window.scrollDelta()), 0.5f, 200.0f);
 

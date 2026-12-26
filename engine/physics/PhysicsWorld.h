@@ -18,7 +18,12 @@ struct BoxShape {
 struct SphereShape {
     float radius = 0.5f;
 };
-using PhysicsShape = std::variant<BoxShape, SphereShape>;
+// Its axis is the local Y axis.
+struct CylinderShape {
+    float halfHeight = 0.5f;
+    float radius = 0.5f;
+};
+using PhysicsShape = std::variant<BoxShape, SphereShape, CylinderShape>;
 
 enum class BodyMotion { Static, Dynamic };
 

@@ -26,10 +26,16 @@ struct Camera {
 // Shift to go faster, wheel to change the speed.
 class FlyCameraController {
 public:
-    void update(Camera& camera, Window& window, float deltaTime);
+    struct Permissions {
+        bool startLooking = true;    // Whether pressing the right button now begins mouse look.
+        bool moveWhenNotLooking = true;
+    };
+    void update(Camera& camera, Window& window, float deltaTime, const Permissions& permissions);
+    bool looking() const { return looking_; }
 
 private:
     float speed_ = 8.0f;
+    bool looking_ = false;
 };
 
 } // namespace engine

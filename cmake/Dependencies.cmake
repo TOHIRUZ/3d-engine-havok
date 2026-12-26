@@ -54,6 +54,16 @@ engine_fetch(volk zeux/volk vulkan-sdk-1.4.370.0 ${FILES_ONLY})
 engine_fetch(vma GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.4.0 ${FILES_ONLY})
 engine_fetch(vkbootstrap charles-lunarg/vk-bootstrap v1.4.372 ${FILES_ONLY})
 
+engine_fetch(json nlohmann/json v3.12.0)
+
+engine_fetch(imgui ocornut/imgui v1.93.1-docking ${FILES_ONLY})
+# ImGuizmo's release tags lag behind Dear ImGui, so this is a commit from its main branch.
+FetchContent_Declare(imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG 5b473bc30438dc128520b90b688745bca85c4a91
+    SYSTEM ${FILES_ONLY})
+FetchContent_MakeAvailable(imguizmo)
+
 # Vulkan headers, volk (function loader), VMA (memory) and vk-bootstrap (device setup) in one target.
 add_library(vulkan_support STATIC
     "${volk_SOURCE_DIR}/volk.c"
@@ -67,3 +77,32 @@ target_include_directories(vulkan_support SYSTEM PUBLIC
 target_compile_definitions(vulkan_support PUBLIC
     VK_NO_PROTOTYPES VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
 target_link_libraries(vulkan_support PUBLIC ${CMAKE_DL_LIBS})
+
+# Dear ImGui with its GLFW and Vulkan backends, plus the ImGuizmo transform handles.
+add_library(imgui_support STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
+    "${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp")
+target_include_directories(imgui_support SYSTEM PUBLIC
+    "${imgui_SOURCE_DIR}"
+    "${imgui_SOURCE_DIR}/misc/cpp"
+    "${imgui_SOURCE_DIR}/backends"
+    "${imguizmo_SOURCE_DIR}/src")
+target_compile_definitions(imgui_support PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
+target_link_libraries(imgui_support PUBLIC glfw vulkan_support)
+
+# The interface font (Roboto, includes Cyrillic) is embedded like the shaders are.
+add_executable(embed_font "${imgui_SOURCE_DIR}/misc/fonts/binary_to_compressed_c.cpp")
+set(UI_FONT_HEADER "${CMAKE_BINARY_DIR}/generated/ui/font.h")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/ui")
+add_custom_command(
+    OUTPUT "${UI_FONT_HEADER}"
+    COMMAND embed_font "${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf" ui_font > "${UI_FONT_HEADER}"
+    DEPENDS embed_font
+    COMMENT "Embedding the interface font"
+    VERBATIM)

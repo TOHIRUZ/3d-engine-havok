@@ -2,6 +2,7 @@
 
 #include "renderer/Mesh.h"
 #include "scene/Camera.h"
+#include "scene/Material.h"
 
 #include <filesystem>
 #include <memory>
@@ -11,21 +12,16 @@ namespace engine {
 
 class Window;
 
-struct Material {
-    glm::vec3 baseColor{0.8f}; // Linear, not sRGB.
-    float roughness = 0.6f;
-    float metallic = 0.0f;
-    bool grid = false; // Overlays a one-metre world grid, for floors without textures.
-};
-
-struct Lighting {
-    glm::vec3 directionToSun = glm::normalize(glm::vec3(0.45f, 0.75f, 0.35f));
-    glm::vec3 sunColor{5.2f, 4.5f, 3.6f};
-    float exposure = 0.65f;
-};
-
 struct MeshHandle {
     std::uint32_t index = 0;
+};
+
+// Part of the window in pixels, from the top left corner. Zero size means the whole window.
+struct ViewRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
 };
 
 struct RendererConfig {
@@ -44,8 +40,12 @@ public:
 
     // Queues a mesh for the next render() call.
     void draw(MeshHandle mesh, const glm::mat4& transform, const Material& material);
-    // Draws everything queued and presents it. The queue is empty afterwards.
-    void render(const Camera& camera, const Lighting& lighting);
+    // Starts a frame of the user interface. Dear ImGui calls are valid from here until render().
+    void beginUi();
+
+    // Draws everything queued into the view rectangle, the interface on top, and presents the
+    // result. The queue is empty afterwards.
+    void render(const Camera& camera, const Lighting& lighting, const ViewRect& view = {});
 
     // Saves the next frame that render() presents as a BMP file.
     void captureNextFrame(std::filesystem::path path);

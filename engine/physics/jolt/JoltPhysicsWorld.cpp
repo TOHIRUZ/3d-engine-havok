@@ -10,6 +10,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -93,6 +94,14 @@ JPH::Ref<JPH::Shape> createShape(const PhysicsShape& shape, float density) {
         const float smallest = std::min({box->halfExtents.x, box->halfExtents.y, box->halfExtents.z});
         const float convexRadius = std::min(JPH::cDefaultConvexRadius, smallest * 0.5f);
         JPH::Ref<JPH::BoxShape> result = new JPH::BoxShape(toJolt(box->halfExtents), convexRadius);
+        result->SetDensity(density);
+        return result.GetPtr();
+    }
+    if (const auto* cylinder = std::get_if<CylinderShape>(&shape)) {
+        const float convexRadius =
+            std::min(JPH::cDefaultConvexRadius, std::min(cylinder->halfHeight, cylinder->radius) * 0.5f);
+        JPH::Ref<JPH::CylinderShape> result =
+            new JPH::CylinderShape(cylinder->halfHeight, cylinder->radius, convexRadius);
         result->SetDensity(density);
         return result.GetPtr();
     }

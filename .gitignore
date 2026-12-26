@@ -5,3 +5,5 @@
 /.idea/
 CMakeUserPresets.json
 *.bmp
+imgui.ini
+/scenes/

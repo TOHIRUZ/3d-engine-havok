@@ -25,7 +25,7 @@ std::runtime_error glfwFailure(const char* what) {
 
 } // namespace
 
-Window::Window(int width, int height, const std::string& title) {
+Window::Window(int width, int height, const std::string& title, bool maximized) {
     if (!glfwInit()) {
         throw glfwFailure("Could not initialize the window system");
     }
@@ -34,6 +34,18 @@ Window::Window(int width, int height, const std::string& title) {
         throw std::runtime_error("Vulkan is not available. Update the graphics driver.");
     }
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_MAXIMIZED, maximized ? GLFW_TRUE : GLFW_FALSE);
+    if (GLFWmonitor* monitor = glfwGetPrimaryMonitor()) {
+        // Keeps the title bar and borders on screen, too.
+        int x = 0, y = 0, availableWidth = 0, availableHeight = 0;
+        glfwGetMonitorWorkarea(monitor, &x, &y, &availableWidth, &availableHeight);
+        if (availableWidth > 0 && availableHeight > 0) {
+            width = std::min(width, availableWidth * 9 / 10);
+            height = std::min(height, availableHeight * 85 / 100);
+            glfwWindowHint(GLFW_POSITION_X, x + (availableWidth - width) / 2);
+            glfwWindowHint(GLFW_POSITION_Y, y + (availableHeight - height) / 2);
+        }
+    }
     window_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
     if (!window_) {
         const auto failure = glfwFailure("Could not create the window");
@@ -86,6 +98,7 @@ void Window::updateInput() {
 
 bool Window::shouldClose() const { return glfwWindowShouldClose(window_); }
 void Window::requestClose() { glfwSetWindowShouldClose(window_, GLFW_TRUE); }
+void Window::cancelClose() { glfwSetWindowShouldClose(window_, GLFW_FALSE); }
 void Window::setTitle(const std::string& title) { glfwSetWindowTitle(window_, title.c_str()); }
 
 bool Window::isDown(Key key) const { return keys_[static_cast<int>(key)]; }
