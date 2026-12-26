@@ -3,29 +3,59 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <stdexcept>
+#include <utility>
 
 namespace engine {
 namespace {
 
-PhysicsShape physicsShape(const Entity& entity) {
+PhysicsShape physicsShape(const Entity& entity, ModelLibrary& models) {
+    const auto scaled = [&entity](std::vector<glm::vec3> points) {
+        for (glm::vec3& point : points) {
+            point *= entity.size;
+        }
+        return points;
+    };
     switch (entity.shape) {
     case Shape::Sphere: return SphereShape{entity.size.x * 0.5f};
     case Shape::Cylinder: return CylinderShape{entity.size.y * 0.5f, entity.size.x * 0.5f};
+    case Shape::Model:
+        if (const Model* model = models.find(entity.model)) {
+            // Only things that never move can use their exact surface.
+            if (entity.dynamic) {
+                return ConvexHullShape{scaled(model->hullPoints)};
+            }
+            return TriangleMeshShape{scaled(model->collisionVertices), model->collisionIndices};
+        }
+        break;
     case Shape::Box: break;
     }
     return BoxShape{entity.size * 0.5f};
 }
 
+BodyId createBody(PhysicsWorld& physics, BodyDesc desc, const Entity& entity) {
+    try {
+        return physics.createBody(desc);
+    } catch (const std::invalid_argument&) {
+        if (entity.shape != Shape::Model) {
+            throw;
+        }
+        // A flat or tiny model may not enclose any volume.
+        desc.shape = BoxShape{glm::max(entity.size * 0.5f, glm::vec3(0.005f))};
+        return physics.createBody(desc);
+    }
+}
+
 } // namespace
 
-SceneRuntime::SceneRuntime(const Scene& scene) {
+SceneRuntime::SceneRuntime(const Scene& scene, ModelLibrary& models) {
     PhysicsConfig config;
     // Leaves room for objects that appear during the game.
     config.maxBodies = std::max(config.maxBodies, static_cast<std::uint32_t>(scene.entities.size()) + 4096);
     physics_ = createPhysicsWorld(config);
     for (const Entity& entity : scene.entities) {
         BodyDesc desc;
-        desc.shape = physicsShape(entity);
+        desc.shape = physicsShape(entity, models);
         desc.motion = entity.dynamic ? BodyMotion::Dynamic : BodyMotion::Static;
         desc.position = entity.position;
         desc.rotation = entity.rotation;
@@ -33,7 +63,7 @@ SceneRuntime::SceneRuntime(const Scene& scene) {
         desc.friction = entity.friction;
         desc.restitution = entity.restitution;
         const BodyTransform start{entity.position, entity.rotation};
-        objects_.push_back({physics_->createBody(desc), entity.shape, entity.size, entity.material, start, start});
+        objects_.push_back({createBody(*physics_, desc, entity), entity, start, start});
     }
 }
 
@@ -57,8 +87,11 @@ void SceneRuntime::shootBall(const glm::vec3& origin, const glm::vec3& direction
     desc.restitution = 0.3f;
     desc.fastMoving = true;
     const BodyTransform start{desc.position, desc.rotation};
-    objects_.push_back({physics_->createBody(desc), Shape::Sphere, glm::vec3(0.8f),
-                        Material{{0.95f, 0.93f, 0.88f}, 0.12f, 1.0f}, start, start});
+    Entity ball;
+    ball.shape = Shape::Sphere;
+    ball.size = glm::vec3(0.8f);
+    ball.material = {{0.95f, 0.93f, 0.88f}, 0.12f, 1.0f};
+    objects_.push_back({physics_->createBody(desc), std::move(ball), start, start});
 }
 
 void SceneRuntime::draw(SceneRenderer& renderer) const {
@@ -66,9 +99,8 @@ void SceneRuntime::draw(SceneRenderer& renderer) const {
     for (const Object& object : objects_) {
         const glm::vec3 position = glm::mix(object.previous.position, object.current.position, alpha);
         const glm::quat rotation = glm::slerp(object.previous.rotation, object.current.rotation, alpha);
-        renderer.draw(object.shape,
-                      glm::scale(glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation), object.size),
-                      object.material);
+        renderer.draw(object.entity, glm::scale(glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation),
+                                                object.entity.size));
     }
 }
 

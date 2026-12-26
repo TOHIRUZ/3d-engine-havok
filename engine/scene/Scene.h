@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/ModelLibrary.h"
 #include "scene/Material.h"
 
 #include <glm/glm.hpp>
@@ -12,16 +13,17 @@
 
 namespace engine {
 
-enum class Shape { Box, Sphere, Cylinder };
+enum class Shape { Box, Sphere, Cylinder, Model };
 
 struct Entity {
     std::uint32_t id = 0; // Assigned by Scene::add; stable while the scene is open.
     std::string name;
     Shape shape = Shape::Box;
+    std::string model; // File of a Shape::Model, see ModelLibrary.
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 size{1.0f}; // Full extents in metres. Change it with resize().
-    Material material;
+    Material material; // Models bring their own materials and only use the color, as a tint.
 
     bool dynamic = false; // Moved by physics while the game runs; otherwise it stays in place.
     float density = 500.0f;
@@ -32,18 +34,22 @@ struct Entity {
 };
 
 struct Sun {
-    float azimuth = 52.0f;   // Degrees around the vertical axis.
-    float elevation = 53.0f; // Degrees above the horizon.
-    glm::vec3 color{1.0f, 0.865f, 0.69f};
-    float intensity = 5.2f;
+    float time = 10.0f;   // Hours, from 0 to 24. The sun rises in the east and is highest at 12.
+    float heading = 0.0f; // Turns the sun's path around the vertical axis, in degrees.
+    glm::vec3 color{1.0f}; // Tint; the atmosphere adds the reds of sunrise and sunset.
+    float intensity = 6.5f;
 
     bool operator==(const Sun&) const = default;
 };
 
+// Unit vector towards the sun; it points below the horizon at night.
+glm::vec3 directionToSun(const Sun& sun);
+
 struct Scene {
     std::vector<Entity> entities;
     Sun sun;
-    float exposure = 0.65f;
+    float visibility = 2000.0f; // Metres after which haze hides nearly everything.
+    float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
     std::uint32_t nextId = 1;
 
     std::uint32_t add(Entity entity);
@@ -53,14 +59,15 @@ struct Scene {
 
     // Compares the content; nextId is bookkeeping.
     bool operator==(const Scene& other) const {
-        return entities == other.entities && sun == other.sun && exposure == other.exposure;
+        return entities == other.entities && sun == other.sun && visibility == other.visibility &&
+               exposure == other.exposure;
     }
 };
 
 glm::mat4 transformMatrix(const Entity& entity);
 
-// Sets the size and keeps it valid for the shape: spheres stay round and cylinders keep a
-// circular base, following whichever component changed most.
+// Sets the size and keeps it valid for the shape: spheres stay round, cylinders keep a circular
+// base and models keep their proportions, following whichever component changed most.
 void resize(Entity& entity, const glm::vec3& size);
 
 struct SceneHit {
@@ -69,6 +76,7 @@ struct SceneHit {
 };
 
 // Nearest entity along the ray. The direction must be normalized.
-std::optional<SceneHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction);
+std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
+                                const glm::vec3& direction);
 
 } // namespace engine

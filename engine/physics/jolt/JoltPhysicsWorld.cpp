@@ -10,7 +10,9 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -88,6 +90,13 @@ JPH::Quat toJolt(const glm::quat& q) { return {q.x, q.y, q.z, q.w}; }
 glm::vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 glm::quat fromJolt(JPH::QuatArg q) { return {q.GetW(), q.GetX(), q.GetY(), q.GetZ()}; }
 
+JPH::Ref<JPH::Shape> unwrap(const JPH::ShapeSettings::ShapeResult& result) {
+    if (result.HasError()) {
+        throw std::invalid_argument(result.GetError().c_str());
+    }
+    return result.Get();
+}
+
 JPH::Ref<JPH::Shape> createShape(const PhysicsShape& shape, float density) {
     if (const auto* box = std::get_if<BoxShape>(&shape)) {
         // The convex radius rounds the box edges and has to fit inside the box.
@@ -96,6 +105,29 @@ JPH::Ref<JPH::Shape> createShape(const PhysicsShape& shape, float density) {
         JPH::Ref<JPH::BoxShape> result = new JPH::BoxShape(toJolt(box->halfExtents), convexRadius);
         result->SetDensity(density);
         return result.GetPtr();
+    }
+    if (const auto* hull = std::get_if<ConvexHullShape>(&shape)) {
+        JPH::Array<JPH::Vec3> points;
+        for (const glm::vec3& point : hull->points) {
+            points.push_back(toJolt(point));
+        }
+        JPH::ConvexHullShapeSettings settings(points);
+        settings.SetEmbedded();
+        settings.SetDensity(density);
+        return unwrap(settings.Create());
+    }
+    if (const auto* mesh = std::get_if<TriangleMeshShape>(&shape)) {
+        JPH::VertexList vertices;
+        for (const glm::vec3& vertex : mesh->vertices) {
+            vertices.push_back(JPH::Float3(vertex.x, vertex.y, vertex.z));
+        }
+        JPH::IndexedTriangleList triangles;
+        for (std::size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
+            triangles.push_back(JPH::IndexedTriangle(mesh->indices[i], mesh->indices[i + 1], mesh->indices[i + 2], 0));
+        }
+        JPH::MeshShapeSettings settings(std::move(vertices), std::move(triangles));
+        settings.SetEmbedded();
+        return unwrap(settings.Create());
     }
     if (const auto* cylinder = std::get_if<CylinderShape>(&shape)) {
         const float convexRadius =
@@ -131,6 +163,9 @@ public:
 
     BodyId createBody(const BodyDesc& desc) override {
         const bool isStatic = desc.motion == BodyMotion::Static;
+        if (!isStatic && std::holds_alternative<TriangleMeshShape>(desc.shape)) {
+            throw std::invalid_argument("Triangle meshes can only be static");
+        }
         JPH::BodyCreationSettings settings(createShape(desc.shape, desc.density), toJolt(desc.position),
                                            toJolt(glm::normalize(desc.rotation)),
                                            isStatic ? JPH::EMotionType::Static : JPH::EMotionType::Dynamic,

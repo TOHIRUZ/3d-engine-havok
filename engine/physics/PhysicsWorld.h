@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <variant>
+#include <vector>
 
 namespace engine {
 
@@ -23,7 +24,16 @@ struct CylinderShape {
     float halfHeight = 0.5f;
     float radius = 0.5f;
 };
-using PhysicsShape = std::variant<BoxShape, SphereShape, CylinderShape>;
+// Smallest convex shape around the points.
+struct ConvexHullShape {
+    std::vector<glm::vec3> points;
+};
+// Exact surface; only for static bodies.
+struct TriangleMeshShape {
+    std::vector<glm::vec3> vertices;
+    std::vector<std::uint32_t> indices;
+};
+using PhysicsShape = std::variant<BoxShape, SphereShape, CylinderShape, ConvexHullShape, TriangleMeshShape>;
 
 enum class BodyMotion { Static, Dynamic };
 
@@ -60,7 +70,8 @@ class PhysicsWorld {
 public:
     virtual ~PhysicsWorld() = default;
 
-    // Throws std::runtime_error when the world already holds maxBodies.
+    // Throws std::runtime_error when the world already holds maxBodies, and std::invalid_argument
+    // when the shape is unusable, such as a convex hull of points in one plane.
     virtual BodyId createBody(const BodyDesc& desc) = 0;
     virtual void destroyBody(BodyId body) = 0;
 

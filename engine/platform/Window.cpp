@@ -1,5 +1,7 @@
 #include "platform/Window.h"
 
+#include "core/Path.h"
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -55,6 +57,12 @@ Window::Window(int width, int height, const std::string& title, bool maximized) 
     glfwSetWindowUserPointer(window_, this);
     glfwSetScrollCallback(window_, [](GLFWwindow* window, double, double y) {
         static_cast<Window*>(glfwGetWindowUserPointer(window))->pendingScroll_ += static_cast<float>(y);
+    });
+    glfwSetDropCallback(window_, [](GLFWwindow* window, int count, const char** paths) {
+        auto& files = static_cast<Window*>(glfwGetWindowUserPointer(window))->droppedFiles_;
+        for (int i = 0; i < count; ++i) {
+            files.push_back(pathFromUtf8(paths[i]));
+        }
     });
     // Keeps clicks shorter than a frame from being missed by updateInput().
     glfwSetInputMode(window_, GLFW_STICKY_KEYS, GLFW_TRUE);

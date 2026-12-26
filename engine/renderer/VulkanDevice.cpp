@@ -70,12 +70,25 @@ VulkanDevice::VulkanDevice(const Window& window, bool enableValidation) {
         VkPhysicalDeviceVulkan13Features features13{};
         features13.dynamicRendering = VK_TRUE;
         features13.synchronization2 = VK_TRUE;
-        const auto physicalDevice = take(vkb::PhysicalDeviceSelector(instance_, surface_)
+        features13.shaderDemoteToHelperInvocation = VK_TRUE; // How the compiler translates discard.
+        VkPhysicalDeviceVulkan12Features features12{};
+        features12.descriptorIndexing = VK_TRUE;
+        features12.runtimeDescriptorArray = VK_TRUE;
+        features12.descriptorBindingPartiallyBound = VK_TRUE;
+        features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        auto physicalDevice = take(vkb::PhysicalDeviceSelector(instance_, surface_)
                                              .set_minimum_version(1, 3)
                                              .set_required_features_13(features13)
+                                             .set_required_features_12(features12)
                                              .prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
                                              .select(),
                                          "No suitable graphics card. Vulkan 1.3 is required, try updating the driver");
+        VkPhysicalDeviceFeatures anisotropy{};
+        anisotropy.samplerAnisotropy = VK_TRUE;
+        if (physicalDevice.enable_features_if_present(anisotropy)) {
+            maxAnisotropy_ = physicalDevice.properties.limits.maxSamplerAnisotropy;
+        }
         device_ = take(vkb::DeviceBuilder(physicalDevice).build(), "Could not create the Vulkan device");
         volkLoadDevice(device_.device);
         // The selector only accepts devices whose graphics queue exists; presenting from the same
@@ -161,34 +174,44 @@ void VulkanDevice::invalidate(const Buffer& buffer) const {
     checkVk(vmaInvalidateAllocation(allocator_, buffer.allocation, 0, VK_WHOLE_SIZE), "Reading back a buffer");
 }
 
-Image VulkanDevice::createImage(VkExtent2D extent, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
-                                VkSampleCountFlagBits samples) const {
+Image VulkanDevice::createImage(const ImageDesc& desc) const {
     Image image;
-    image.format = format;
-    image.extent = extent;
+    image.format = desc.format;
+    image.extent = desc.extent;
 
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.flags = desc.viewType == VK_IMAGE_VIEW_TYPE_CUBE ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = format;
-    info.extent = {extent.width, extent.height, 1};
-    info.mipLevels = 1;
-    info.arrayLayers = 1;
-    info.samples = samples;
+    info.format = desc.format;
+    info.extent = {desc.extent.width, desc.extent.height, 1};
+    info.mipLevels = desc.mipLevels;
+    info.arrayLayers = desc.layers;
+    info.samples = desc.samples;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    info.usage = usage;
+    info.usage = desc.usage;
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
-    allocationInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    constexpr VkImageUsageFlags kTargetUsage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (desc.usage & kTargetUsage) {
+        allocationInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    }
     checkVk(vmaCreateImage(allocator_, &info, &allocationInfo, &image.handle, &image.allocation, nullptr),
             "Creating an image");
-
-    VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    viewInfo.image = image.handle;
-    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = format;
-    viewInfo.subresourceRange = {aspect, 0, 1, 0, 1};
-    checkVk(vkCreateImageView(device_.device, &viewInfo, nullptr, &image.view), "Creating an image view");
+    image.view = createView(image, desc.viewType, {desc.aspect, 0, desc.mipLevels, 0, desc.layers});
     return image;
+}
+
+VkImageView VulkanDevice::createView(const Image& image, VkImageViewType type,
+                                     const VkImageSubresourceRange& range) const {
+    VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    info.image = image.handle;
+    info.viewType = type;
+    info.format = image.format;
+    info.subresourceRange = range;
+    VkImageView view = VK_NULL_HANDLE;
+    checkVk(vkCreateImageView(device_.device, &info, nullptr, &view), "Creating an image view");
+    return view;
 }
 
 void VulkanDevice::destroyImage(Image& image) const {

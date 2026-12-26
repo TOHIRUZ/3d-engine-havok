@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Path.h"
 #include "scene/Scene.h"
 
 #include <filesystem>
@@ -14,9 +15,5 @@ std::string sceneToJson(const Scene& scene);
 Scene sceneFromJson(std::string_view text);
 void saveScene(const Scene& scene, const std::filesystem::path& path);
 Scene loadScene(const std::filesystem::path& path);
-
-// Paths and interface text both use UTF-8, while Windows APIs default to a legacy code page.
-std::filesystem::path pathFromUtf8(std::string_view text);
-std::string pathToUtf8(const std::filesystem::path& path);
 
 } // namespace engine

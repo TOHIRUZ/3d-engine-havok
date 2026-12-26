@@ -56,6 +56,16 @@ engine_fetch(vkbootstrap charles-lunarg/vk-bootstrap v1.4.372 ${FILES_ONLY})
 
 engine_fetch(json nlohmann/json v3.12.0)
 
+engine_fetch(cgltf jkuhlmann/cgltf v1.15 ${FILES_ONLY})
+# stb has no releases.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
+    SYSTEM ${FILES_ONLY})
+FetchContent_MakeAvailable(stb)
+add_library(model_support STATIC "${CMAKE_CURRENT_LIST_DIR}/model_support.cpp")
+target_include_directories(model_support SYSTEM PUBLIC "${cgltf_SOURCE_DIR}" "${stb_SOURCE_DIR}")
+
 engine_fetch(imgui ocornut/imgui v1.93.1-docking ${FILES_ONLY})
 # ImGuizmo's release tags lag behind Dear ImGui, so this is a commit from its main branch.
 FetchContent_Declare(imguizmo

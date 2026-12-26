@@ -10,6 +10,9 @@ namespace engine {
 struct Vertex {
     glm::vec3 position;
     glm::vec3 normal;
+    glm::vec2 uv{0.0f};
+    // W is the sign of the bitangent; zero when the mesh has no tangents.
+    glm::vec4 tangent{0.0f};
 };
 
 // Triangles are counter-clockwise when seen from outside.

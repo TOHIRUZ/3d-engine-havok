@@ -17,12 +17,15 @@ jobs:
       - run: cmake --preset windows
       - run: cmake --build --preset windows --parallel
       - run: ctest --preset windows
+      # The programs expect the models next to them.
+      - run: |
+          New-Item -ItemType Directory dist
+          Copy-Item build/bin/Release/editor.exe, build/bin/Release/sandbox.exe dist
+          Copy-Item models dist -Recurse
       - uses: actions/upload-artifact@v7
         with:
           name: engine-windows
-          path: |
-            build/bin/Release/editor.exe
-            build/bin/Release/sandbox.exe
+          path: dist
           if-no-files-found: error
 
   linux:

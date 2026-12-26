@@ -1,23 +1,37 @@
 #pragma once
 
+#include "assets/ModelLibrary.h"
 #include "renderer/Renderer.h"
 #include "scene/Scene.h"
 
+#include <unordered_map>
+#include <vector>
+
 namespace engine {
 
-// Draws scene entities with the built-in shapes.
+// Draws scene entities: the built-in shapes and models, which are sent to the graphics card the
+// first time they are needed.
 class SceneRenderer {
 public:
-    explicit SceneRenderer(Renderer& renderer);
+    SceneRenderer(Renderer& renderer, ModelLibrary& models);
 
     void draw(const Scene& scene);
-    void draw(Shape shape, const glm::mat4& transform, const Material& material);
+    // Draws the entity somewhere else than where it stands in its scene.
+    void draw(const Entity& entity, const glm::mat4& transform);
 
 private:
+    struct Part {
+        MeshHandle mesh;
+        Surface surface;
+    };
+    const std::vector<Part>& parts(const Model& model);
+
     Renderer& renderer_;
+    ModelLibrary& models_;
     MeshHandle box_;
     MeshHandle sphere_;
     MeshHandle cylinder_;
+    std::unordered_map<const Model*, std::vector<Part>> parts_;
 };
 
 } // namespace engine

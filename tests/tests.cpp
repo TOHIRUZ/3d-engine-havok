@@ -1,6 +1,7 @@
 #include "core/FixedTimestep.h"
 #include "core/History.h"
 #include "physics/PhysicsWorld.h"
+#include "renderer/Atmosphere.h"
 #include "renderer/Mesh.h"
 #include "scene/Camera.h"
 #include "scene/DemoScene.h"
@@ -198,7 +199,7 @@ void sceneSurvivesSaving() {
     Scene edited = scene;
     edited.remove(edited.add({}));
     CHECK(edited == scene);
-    edited.sun.elevation = 10;
+    edited.sun.time = 20;
     CHECK(!(edited == scene));
 
     const auto path = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка сцены.json");
@@ -224,6 +225,7 @@ void badSceneFilesAreRejected() {
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"torus"}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","position":"here"}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","rotation":[0,0,0,0]}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":2,"objects":[{"shape":"model","model":"../secret.glb"}]})"));
     // Missing values fall back to defaults and impossible ones are limited.
     const Scene scene =
         sceneFromJson(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","size":[-1,0,2]}]})");
@@ -231,6 +233,7 @@ void badSceneFilesAreRejected() {
 }
 
 void raycastFindsNearestEntity() {
+    ModelLibrary models;
     Scene scene;
     Entity entity;
     entity.position = {0, 0, -10};
@@ -239,26 +242,26 @@ void raycastFindsNearestEntity() {
     entity.position = {0, 0, -5};
     entity.size = glm::vec3(2.0f);
     const auto sphere = scene.add(entity);
-    const auto hit = raycast(scene, {}, {0, 0, -1});
+    const auto hit = raycast(scene, models, {}, {0, 0, -1});
     CHECK(hit && hit->entity == sphere && near(hit->distance, 4.0f, 1e-4f));
-    CHECK(!raycast(scene, {}, {0, 0, 1}));
-    CHECK(raycast(scene, {0, 0, -5}, {0, 0, -1})->entity == far); // Starts inside the sphere.
+    CHECK(!raycast(scene, models, {}, {0, 0, 1}));
+    CHECK(raycast(scene, models, {0, 0, -5}, {0, 0, -1})->entity == far); // Starts inside the sphere.
 
     Scene cylinders;
     entity.shape = Shape::Cylinder;
     entity.position = {0, 0, 0};
     entity.size = {2, 4, 2};
     cylinders.add(entity);
-    CHECK(near(raycast(cylinders, {5, 0, 0}, {-1, 0, 0})->distance, 4.0f, 1e-4f));
-    CHECK(near(raycast(cylinders, {0.5f, 10, 0}, {0, -1, 0})->distance, 8.0f, 1e-4f));
-    CHECK(!raycast(cylinders, {0.9f, 10, 0.9f}, {0, -1, 0})); // Inside the bounding box only.
+    CHECK(near(raycast(cylinders, models, {5, 0, 0}, {-1, 0, 0})->distance, 4.0f, 1e-4f));
+    CHECK(near(raycast(cylinders, models, {0.5f, 10, 0}, {0, -1, 0})->distance, 8.0f, 1e-4f));
+    CHECK(!raycast(cylinders, models, {0.9f, 10, 0.9f}, {0, -1, 0})); // Inside the bounding box only.
 
     Scene rotated;
     entity.shape = Shape::Box;
     entity.size = {1, 1, 10};
     entity.rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
     rotated.add(entity);
-    CHECK(near(raycast(rotated, {4, 0, 5}, {0, 0, -1})->distance, 4.5f, 1e-4f));
+    CHECK(near(raycast(rotated, models, {4, 0, 5}, {0, 0, -1})->distance, 4.5f, 1e-4f));
 }
 
 void resizeKeepsShapesValid() {
@@ -284,7 +287,8 @@ void gameLeavesSceneUntouched() {
     barrel.dynamic = true;
     scene.add(barrel);
     const Scene before = scene;
-    SceneRuntime game(scene);
+    ModelLibrary models;
+    SceneRuntime game(scene, models);
     for (int i = 0; i < 300; ++i) {
         game.update(1.0 / 60.0);
     }
@@ -293,9 +297,102 @@ void gameLeavesSceneUntouched() {
     CHECK(scene == before);
 }
 
+void oldScenesKeepTheirSun() {
+    const Scene scene = sceneFromJson(
+        R"({"format":"engine-scene","version":1,"sun":{"azimuth":52,"elevation":30},"exposure":0.65,"objects":[]})");
+    const glm::vec3 direction = directionToSun(scene.sun);
+    CHECK(near(glm::degrees(std::asin(direction.y)), 30.0f, 0.1f));
+    CHECK(near(glm::degrees(std::atan2(direction.x, direction.z)), 52.0f, 0.1f));
+    CHECK(near(scene.exposure, 1.0f, 1e-5f));
+    CHECK(scene.sun.color == glm::vec3(1.0f));
+}
+
+void sunFollowsTheTime() {
+    const auto at = [](float time) { return directionToSun({.time = time}); };
+    CHECK(at(12).y > at(9).y && at(9).y > at(6).y && at(0).y < -0.3f);
+    CHECK(at(8).x > 0.0f && at(16).x < 0.0f); // Rises in the east.
+    CHECK(near(glm::distance(at(0), at(24)), 0.0f, 1e-5f));
+    // Light gets redder and weaker towards sunset.
+    const glm::vec3 noon = atmosphereTransmittance(at(12));
+    const glm::vec3 evening = atmosphereTransmittance(glm::normalize(glm::vec3(1, 0.05f, 0)));
+    CHECK(evening.r < noon.r && evening.b / evening.r < 0.5f * noon.b / noon.r);
+    CHECK(atmosphereTransmittance(at(0)) == glm::vec3(0.0f));
+}
+
+const std::string kModels = MODELS_DIR "/";
+
+void modelsAreLoaded() {
+    const Model model = loadModel(kModels + "Lantern.glb");
+    CHECK(!model.parts.empty() && !model.textures.empty() && !model.hullPoints.empty());
+    glm::vec3 low(1e9f);
+    glm::vec3 high(-1e9f);
+    for (const ModelPart& part : model.parts) {
+        for (const Vertex& vertex : part.mesh.vertices) {
+            low = glm::min(low, vertex.position);
+            high = glm::max(high, vertex.position);
+        }
+    }
+    CHECK(glm::distance(low, glm::vec3(-0.5f)) < 1e-3f && glm::distance(high, glm::vec3(0.5f)) < 1e-3f);
+
+    ModelLibrary models;
+    const Model* first = models.find(kModels + "Lantern.glb");
+    CHECK(first && models.find(kModels + "Lantern.glb") == first);
+    models.forget(kModels + "Lantern.glb");
+    CHECK(models.find(kModels + "Lantern.glb") != first);
+    CHECK(!models.find("missing.glb"));
+
+    const auto folder = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка моделей");
+    const auto imported = importModel(kModels + "BoomBox.glb", folder);
+    importModel(kModels + "BoomBox.glb", folder); // Importing again replaces the file.
+    CHECK(!loadModel(imported).parts.empty());
+    std::filesystem::remove(imported);
+    std::filesystem::remove(folder);
+}
+
+void modelsTakePartInTheGame() {
+    ModelLibrary models;
+    Scene scene = makeEmptyScene();
+    Entity entity;
+    entity.shape = Shape::Model;
+    entity.model = kModels + "Lantern.glb";
+    entity.size = models.load(entity.model).size;
+    const float height = entity.size.y;
+    entity.position = {0, height * 0.5f + 0.5f, 0};
+    entity.dynamic = true;
+    scene.add(entity);
+    entity.position.x = 100;
+    entity.dynamic = false;
+    const auto fixed = scene.add(entity);
+    entity.model = "missing.glb"; // Behaves as a box.
+    entity.position.x = 200;
+    scene.add(entity);
+
+    SceneRuntime game(scene, models);
+    for (int i = 0; i < 240; ++i) {
+        game.update(1.0 / 60.0);
+    }
+    CHECK(near(game.transform(1).position.y, height * 0.5f, 0.05f)); // Stands on the floor.
+    CHECK(game.transform(2).position.x == 100.0f);
+
+    // The lamp hangs from an arm, so a corner of the box around it is empty.
+    const glm::vec3 above = glm::vec3(100, height + 5, 0);
+    const auto hit = raycast(scene, models, above, {0, -1, 0});
+    CHECK(hit && hit->entity == fixed);
+    const glm::vec3 corner = above + glm::vec3(entity.size.x, 0, entity.size.z) * 0.49f;
+    CHECK(raycast(scene, models, corner, {0, -1, 0})->entity != fixed);
+
+    const glm::vec3 before = entity.size;
+    resize(entity, {before.x, before.y * 2.0f, before.z});
+    CHECK(glm::distance(entity.size, before * 2.0f) < 1e-3f);
+}
+
 } // namespace
 
 int main() {
+    oldScenesKeepTheirSun();
+    sunFollowsTheTime();
+    modelsAreLoaded();
+    modelsTakePartInTheGame();
     historyUndoesAndRedoes();
     sceneSurvivesSaving();
     badSceneFilesAreRejected();

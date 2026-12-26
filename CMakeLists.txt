@@ -16,16 +16,24 @@ include(cmake/Dependencies.cmake)
 include(cmake/Shaders.cmake)
 
 add_library(engine STATIC
+    engine/assets/Model.cpp
+    engine/assets/Model.h
+    engine/assets/ModelLibrary.cpp
+    engine/assets/ModelLibrary.h
     engine/core/FixedTimestep.h
     engine/core/History.h
     engine/core/Log.cpp
     engine/core/Log.h
+    engine/core/Path.cpp
+    engine/core/Path.h
     engine/physics/PhysicsWorld.h
     engine/physics/jolt/JoltPhysicsWorld.cpp
     engine/platform/ErrorDialog.cpp
     engine/platform/ErrorDialog.h
     engine/platform/Window.cpp
     engine/platform/Window.h
+    engine/renderer/Atmosphere.cpp
+    engine/renderer/Atmosphere.h
     engine/renderer/Image.cpp
     engine/renderer/Image.h
     engine/renderer/Mesh.cpp
@@ -34,6 +42,10 @@ add_library(engine STATIC
     engine/renderer/PipelineBuilder.h
     engine/renderer/Renderer.cpp
     engine/renderer/Renderer.h
+    engine/renderer/SkyEnvironment.cpp
+    engine/renderer/SkyEnvironment.h
+    engine/renderer/TextureTable.cpp
+    engine/renderer/TextureTable.h
     engine/renderer/VulkanDevice.cpp
     engine/renderer/VulkanDevice.h
     engine/scene/Camera.cpp
@@ -53,7 +65,7 @@ add_library(engine STATIC
     engine/ui/UiLayer.h
     "${UI_FONT_HEADER}")
 target_include_directories(engine PUBLIC engine)
-target_link_libraries(engine PUBLIC glm::glm PRIVATE Jolt glfw vulkan_support imgui_support nlohmann_json::nlohmann_json)
+target_link_libraries(engine PUBLIC glm::glm PRIVATE Jolt glfw vulkan_support imgui_support model_support nlohmann_json::nlohmann_json)
 if(MSVC)
     target_compile_options(engine PRIVATE /W4 /permissive-)
     add_compile_options(/utf-8)
@@ -64,6 +76,10 @@ engine_add_shaders(engine
     shaders/mesh.vert
     shaders/mesh.frag
     shaders/shadow.vert
+    shaders/shadow_mask.frag
+    shaders/shadow_mask.vert
+    shaders/sky_cube.comp
+    shaders/sky_filter.comp
     shaders/fullscreen.vert
     shaders/sky.frag
     shaders/tonemap.frag)
@@ -74,10 +90,13 @@ target_link_libraries(sandbox PRIVATE engine imgui_support)
 add_executable(editor apps/editor/main.cpp apps/editor/Editor.cpp apps/editor/Editor.h)
 target_link_libraries(editor PRIVATE engine imgui_support)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT editor)
+# Both programs look for models and scenes in the folder they are started from.
+set_target_properties(editor sandbox PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 include(CTest)
 if(BUILD_TESTING)
     add_executable(engine_tests tests/tests.cpp)
     target_link_libraries(engine_tests PRIVATE engine)
+    target_compile_definitions(engine_tests PRIVATE MODELS_DIR="${CMAKE_SOURCE_DIR}/models")
     add_test(NAME engine_tests COMMAND engine_tests)
 endif()

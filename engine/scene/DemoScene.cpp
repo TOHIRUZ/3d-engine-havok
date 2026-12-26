@@ -1,6 +1,7 @@
 #include "scene/DemoScene.h"
 
 #include <string>
+#include <utility>
 
 namespace engine {
 namespace {
@@ -94,6 +95,29 @@ Scene makeDemoScene() {
         block.dynamic = true;
         scene.add(block);
     }
+
+    // Models. The sizes are multiples of those in the files, to be seen from afar.
+    const auto addModel = [&scene](std::string name, const char* file, const glm::vec3& size, const glm::vec3& position,
+                                   float turn, bool dynamic) {
+        Entity entity = makeEntity(std::move(name), Shape::Model, size, position, {glm::vec3(1.0f)});
+        entity.model = file;
+        entity.rotation = glm::angleAxis(glm::radians(turn), glm::vec3(0, 1, 0));
+        entity.dynamic = dynamic;
+        scene.add(std::move(entity));
+    };
+    constexpr float kLanternHeight = 2.5664f * 1.5f;
+    for (int i = 0; i < 3; ++i) {
+        addModel("Фонарь " + std::to_string(i + 1), "models/Lantern.glb", glm::vec3(1.5491f, 2.5664f, 0.4631f) * 1.5f,
+                 {8.0f + static_cast<float>(i) * 7.0f, kLanternHeight * 0.5f, 0.0f}, 180.0f, false);
+    }
+    const glm::vec3 table(3.6f, 1.0f, 1.3f);
+    scene.add(makeEntity("Подставка", Shape::Box, table, {5.5f, table.y * 0.5f, 11.5f}, {{0.42f, 0.40f, 0.38f}, 0.55f}));
+    const auto onTable = [&](std::string name, const char* file, const glm::vec3& size, float x, float turn) {
+        addModel(std::move(name), file, size, {5.5f + x, table.y + size.y * 0.5f, 11.5f}, turn, true);
+    };
+    onTable("Манекен", "models/Corset.glb", glm::vec3(0.4674f, 0.6941f, 0.4674f) * 2.0f, -1.2f, 20.0f);
+    onTable("Бутылка", "models/WaterBottle.glb", glm::vec3(0.1089f, 0.2604f, 0.1089f) * 5.0f, 0.0f, -30.0f);
+    onTable("Магнитофон", "models/BoomBox.glb", glm::vec3(0.3968f, 0.3909f, 0.4030f) * 2.5f, 1.15f, 200.0f);
     return scene;
 }
 

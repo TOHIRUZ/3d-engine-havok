@@ -1,32 +1,35 @@
 // Must match FrameUniforms and InstanceData in engine/renderer/Renderer.cpp.
+const int CASCADES = 4;
+
 layout(set = 0, binding = 0, std140) uniform Frame {
     mat4 viewProjection;
-    mat4 sunViewProjection;
-    vec4 cameraPosition;
-    vec4 cameraRight;    // Scaled so that ndc.x * right + ndc.y * down + forward is the view ray.
+    mat4 shadowViewProjections[CASCADES];
+    vec4 shadowTexelSizes;       // World size of a texel in each cascade.
+    vec4 cameraPositionExposure;
+    vec4 cameraRight;            // Scaled so that ndc.x * right + ndc.y * down + forward is the view ray.
     vec4 cameraDown;
     vec4 cameraForward;
+    vec4 directionToLight;       // The sun or the moon, whichever casts shadows.
+    vec4 lightIlluminanceFog;    // At the ground; w: fraction of light lost to fog per metre.
     vec4 directionToSun;
-    vec4 sunColor;
-    vec4 shadowParams;   // x: world size of a shadow texel
+    vec4 sunIlluminance;         // Outside the atmosphere.
+    vec4 directionToMoon;
+    vec4 moonIlluminance;
 } frame;
+
+const uint ALPHA_OPAQUE = 0u;
+const uint ALPHA_MASK = 1u;
+const uint ALPHA_BLEND = 2u;
 
 struct Instance {
     mat4 model;
-    vec4 baseColorRoughness;
-    vec4 metallicGrid;
+    vec4 baseColor;
+    vec4 emissiveNormalScale;
+    vec4 surface;   // Roughness, metallic, occlusion strength, alpha cutoff.
+    uvec4 textures; // Base color, normal, metallic-roughness, emissive.
+    uvec4 more;     // Occlusion texture, grid flag, alpha mode.
 };
 
 layout(set = 0, binding = 1, std430) readonly buffer Instances {
     Instance instances[];
 };
-
-// Simple analytic sky, shared by the background and the ambient light.
-vec3 skyRadiance(vec3 direction) {
-    const vec3 zenith = vec3(0.06, 0.18, 0.52);
-    const vec3 horizon = vec3(0.50, 0.66, 0.88);
-    const vec3 ground = vec3(0.22, 0.21, 0.20);
-    float up = direction.y;
-    vec3 sky = mix(horizon, zenith, pow(clamp(up, 0.0, 1.0), 0.55));
-    return mix(sky, ground, smoothstep(0.0, 0.12, -up));
-}

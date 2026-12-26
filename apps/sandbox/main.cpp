@@ -83,10 +83,10 @@ Options parseOptions(int argc, char** argv) {
 }
 
 // Simulates a fixed amount of time as fast as possible, so that the saved frame is repeatable.
-void runCapture(const Options& options, Window& window, Renderer& renderer, const Scene& scene) {
+void runCapture(const Options& options, Window& window, Renderer& renderer, const Scene& scene, ModelLibrary& models) {
     const Camera camera = makeStartCamera();
-    SceneRenderer sceneRenderer(renderer);
-    SceneRuntime game(scene);
+    SceneRenderer sceneRenderer(renderer, models);
+    SceneRuntime game(scene, models);
     constexpr double kFrame = 1.0 / 60.0;
     const int frames = static_cast<int>(options.captureTime / kFrame);
     for (int i = 0; i < frames; ++i) {
@@ -121,12 +121,12 @@ void drawOverlay(const std::string& text) {
     ImGui::End();
 }
 
-void runInteractive(Window& window, Renderer& renderer, const Scene& scene) {
+void runInteractive(Window& window, Renderer& renderer, const Scene& scene, ModelLibrary& models) {
     std::cout << kHelp << std::endl;
     using Clock = std::chrono::steady_clock;
     const Lighting lighting = scene.lighting();
-    SceneRenderer sceneRenderer(renderer);
-    auto game = std::make_unique<SceneRuntime>(scene);
+    SceneRenderer sceneRenderer(renderer, models);
+    auto game = std::make_unique<SceneRuntime>(scene, models);
     Camera camera = makeStartCamera();
     FlyCameraController controller;
     bool paused = false;
@@ -151,7 +151,7 @@ void runInteractive(Window& window, Renderer& renderer, const Scene& scene) {
             paused = !paused;
         }
         if (window.wasPressed(Key::R)) {
-            game = std::make_unique<SceneRuntime>(scene);
+            game = std::make_unique<SceneRuntime>(scene, models);
         }
         controller.update(camera, window, static_cast<float>(frameTime), {});
         if (window.wasPressed(MouseButton::Left)) {
@@ -185,10 +185,11 @@ int main(int argc, char** argv) {
         Window window(1600, 900, "Engine sandbox");
         Renderer renderer(window, {options.validation, options.vsync});
         const Scene scene = options.scenePath ? loadScene(pathFromUtf8(*options.scenePath)) : makeDemoScene();
+        ModelLibrary models;
         if (options.capturePath) {
-            runCapture(options, window, renderer, scene);
+            runCapture(options, window, renderer, scene, models);
         } else {
-            runInteractive(window, renderer, scene);
+            runInteractive(window, renderer, scene, models);
         }
         // Lets automated runs fail on Vulkan misuse.
         return renderer.validationErrorCount() == 0 ? 0 : 1;
