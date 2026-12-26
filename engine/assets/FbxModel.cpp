@@ -104,6 +104,18 @@ ImageFile classify(const std::filesystem::path& path) {
         }
     }
     image.set.resize(whole.size() - longest);
+    if (image.kind == MapKind::Unknown) {
+        // Some authors put the kind first, as in "normal_map_wood".
+        for (const MapSuffix& prefix : {MapSuffix{"normalmap", MapKind::Normal}, MapSuffix{"normal", MapKind::Normal},
+                                        MapSuffix{"diffuse", MapKind::Color}, MapSuffix{"albedo", MapKind::Color},
+                                        MapSuffix{"texture", MapKind::Color}}) {
+            if (whole.starts_with(prefix.text)) {
+                image.kind = prefix.kind;
+                image.set = whole.substr(prefix.text.size());
+                break;
+            }
+        }
+    }
     return image;
 }
 
@@ -399,6 +411,8 @@ private:
             set = images_.setFor(simplified(text(source.name)), scene_.materials.count == 1);
             if (set) {
                 color = imageFor(images_.find(*set, MapKind::Color));
+            } else if (const std::string name = simplified(text(source.name)); !name.empty()) {
+                color = imageFor(images_.find(name, MapKind::Unknown)); // "Wood.jpg" for the material "Wood".
             }
         }
         const auto imageOf = [&](const ufbx_texture* texture, MapKind kind) {
@@ -479,7 +493,8 @@ private:
             source.shader_type == UFBX_SHADER_FBX_LAMBERT || source.shader_type == UFBX_SHADER_FBX_PHONG ||
             source.shader_type == UFBX_SHADER_WAVEFRONT_MTL;
         if (!simple) { // The shininess of older materials says little about roughness.
-            if (pbr.roughness.has_value) {
+            // Exporters that cannot express roughness write zero, which would make everything a mirror.
+            if (pbr.roughness.has_value && pbr.roughness.value_real > 0.0) {
                 material.roughness = std::clamp(static_cast<float>(pbr.roughness.value_real), 0.0f, 1.0f);
             }
             if (pbr.metalness.has_value) {
