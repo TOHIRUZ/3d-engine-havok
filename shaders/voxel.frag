@@ -37,7 +37,10 @@ void main() {
 
     normal /= len;
     if ((instance.more.y & FLAG_TERRAIN) != 0u) {
-        base.rgb = groundAt(inWorldPosition, abs(normal.y)).color;
+        base.rgb = averageGroundColor(groundAt(inWorldPosition, abs(normal.y)), inWorldPosition.xz);
+    } else if ((instance.more.y & FLAG_PROJECTED) != 0u) {
+        base.rgb = instance.baseColor.rgb * averageOfMaterial(instance.textures.x).rgb;
+        metallic = instance.surface.y * averageOfMaterial(instance.textures.z).b;
     }
 
     // The largest value wins, so the result does not depend on the drawing order. Lamps come first.

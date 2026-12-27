@@ -19,6 +19,8 @@ constexpr int kVersion = 2;
 constexpr std::pair<Shape, const char*> kShapes[] = {
     {Shape::Box, "box"}, {Shape::Sphere, "sphere"}, {Shape::Cylinder, "cylinder"}, {Shape::Model, "model"}};
 
+constexpr const char* kGroundNames[] = {"grass", "soil", "sand", "rock"};
+
 Json toJson(const glm::vec3& v) { return Json::array({v.x, v.y, v.z}); }
 
 glm::vec3 readVec3(const Json& parent, const char* key, const glm::vec3& fallback) {
@@ -60,16 +62,24 @@ const char* shapeName(Shape shape) {
     throw std::logic_error("Shape has no file name");
 }
 
+// Scenes may come from other people and must not reach outside of the engine's folder.
+std::string readAssetPath(const Json& parent, const char* key, const std::string& fallback) {
+    const std::string text = parent.value(key, fallback);
+    const std::filesystem::path path = pathFromUtf8(text).lexically_normal();
+    if (!text.empty() && (path.is_absolute() || path.has_root_path() || *path.begin() == "..")) {
+        throw std::runtime_error("недопустимый путь к файлу: " + text);
+    }
+    return text;
+}
+
 Entity readEntity(const Json& json) {
     Entity entity;
     entity.name = json.value("name", "");
     entity.shape = readShape(json.at("shape").get<std::string>());
     if (entity.shape == Shape::Model) {
-        entity.model = json.at("model").get<std::string>();
-        // Scenes may come from other people and must not reach outside of the engine's folder.
-        const std::filesystem::path path = pathFromUtf8(entity.model).lexically_normal();
-        if (path.empty() || path.is_absolute() || path.has_root_path() || *path.begin() == "..") {
-            throw std::runtime_error("недопустимый путь к модели: " + entity.model);
+        entity.model = readAssetPath(json, "model", "");
+        if (entity.model.empty()) {
+            throw std::runtime_error("у модели не указан файл");
         }
     }
     entity.position = readVec3(json, "position", entity.position);
@@ -83,6 +93,9 @@ Entity readEntity(const Json& json) {
     entity.material.roughness = std::clamp(material.value("roughness", entity.material.roughness), 0.0f, 1.0f);
     entity.material.metallic = std::clamp(material.value("metallic", entity.material.metallic), 0.0f, 1.0f);
     entity.material.grid = material.value("grid", false);
+    entity.material.maps = readAssetPath(material, "maps", "");
+    entity.material.mapScale = std::clamp(material.value("mapScale", entity.material.mapScale), 0.01f, 100.0f);
+    entity.material.relief = std::clamp(material.value("relief", entity.material.relief), 0.0f, 4.0f);
 
     const Json physics = json.value("physics", Json::object());
     entity.dynamic = physics.value("dynamic", false);
@@ -180,6 +193,10 @@ Landscape readLandscape(const Json& json) {
     landscape.seaLevel = std::clamp(json.value("seaLevel", landscape.seaLevel), -400.0f, 600.0f);
     landscape.grass = std::clamp(json.value("grass", landscape.grass), 0.0f, 1.0f);
     landscape.plantDensity = std::clamp(json.value("plants", landscape.plantDensity), 0.0f, 1.0f);
+    const Json ground = json.value("ground", Json::object());
+    for (std::size_t i = 0; i < landscape.ground.size(); ++i) {
+        landscape.ground[i] = readAssetPath(ground, kGroundNames[i], landscape.ground[i]);
+    }
     if (json.contains("heights")) {
         Terrain terrain;
         terrain.spacing = std::clamp(json.value("spacing", terrain.spacing), 0.25f, 16.0f);
@@ -218,6 +235,11 @@ std::string sceneToJson(const Scene& scene) {
                       {"density", entity.density},
                       {"friction", entity.friction},
                       {"restitution", entity.restitution}}}};
+        if (!entity.material.maps.empty()) {
+            object["material"]["maps"] = entity.material.maps;
+            object["material"]["mapScale"] = entity.material.mapScale;
+            object["material"]["relief"] = entity.material.relief;
+        }
         if (entity.shape == Shape::Model) {
             object["model"] = entity.model;
         }
@@ -240,6 +262,9 @@ std::string sceneToJson(const Scene& scene) {
                              {"seaLevel", landscape.seaLevel},
                              {"grass", landscape.grass},
                              {"plants", landscape.plantDensity}};
+        for (std::size_t i = 0; i < landscape.ground.size(); ++i) {
+            root["landscape"]["ground"][kGroundNames[i]] = landscape.ground[i];
+        }
         if (landscape.terrain) {
             root["landscape"]["spacing"] = landscape.terrain->spacing;
             root["landscape"]["heights"] = encodeHeights(landscape.terrain->heights);

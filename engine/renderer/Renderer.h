@@ -5,6 +5,7 @@
 #include "scene/Camera.h"
 #include "scene/Material.h"
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -21,6 +22,16 @@ struct MeshHandle {
 
 struct TextureHandle {
     std::uint32_t index = 0; // Zero stands for "no texture".
+};
+
+// Textures of a material that covers large areas, see assets/SurfaceMaps.h.
+struct MaterialMaps {
+    TextureHandle color;
+    TextureHandle normal;
+    TextureHandle surface; // Occlusion, roughness, metal and height.
+    glm::vec3 averageColor{0.5f};
+    float size = 2.0f;  // Metres after which the maps repeat.
+    float depth = 0.0f; // Metres between the lowest and the highest point; zero without a height map.
 };
 
 // Everything the shaders know about a surface. Factors multiply the textures.
@@ -42,6 +53,11 @@ struct Surface {
     TextureHandle metallicRoughnessTexture;
     TextureHandle emissiveTexture;
     TextureHandle occlusionTexture;
+    // When not zero, the textures ignore the coordinates of the mesh. They are projected along the
+    // axes of the object and repeat after this many metres.
+    float projectedSize = 0.0f;
+    float depth = 0.0f; // Relief of projected textures in metres; the height is in the alpha channel
+                        // of the metallic-roughness texture.
 };
 
 // Part of the window in pixels, from the top left corner. Zero size means the whole window.
@@ -58,6 +74,8 @@ struct Surroundings {
     float seaLevel = 0.0f;
     float grass = 0.0f; // Grows on the terrain; from 0 to 1.
     float time = 0.0f;  // Seconds, moves wind and waves.
+    // Grass, soil, sand and rock on the terrain.
+    std::array<MaterialMaps, 4> ground;
 };
 
 struct RendererConfig {

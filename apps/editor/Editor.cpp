@@ -1,5 +1,8 @@
 #include "Editor.h"
 
+#include "assets/SurfaceMaps.h"
+#include "assets/TextureFiles.h"
+#include "core/Log.h"
 #include "scene/DemoScene.h"
 #include "scene/SceneFile.h"
 
@@ -31,6 +34,7 @@ constexpr const char* kErrorDialog = "Ошибка";
 
 const std::filesystem::path kSceneFolder = "scenes";
 const std::filesystem::path kModelFolder = "models";
+const std::filesystem::path kMaterialFolder = "materials";
 
 const char* displayName(Shape shape) {
     switch (shape) {
@@ -42,8 +46,8 @@ const char* displayName(Shape shape) {
     return "";
 }
 
-// How scenes refer to a model file. Forward slashes work on every system.
-std::string modelKey(const std::filesystem::path& path) {
+// How scenes refer to a file or folder. Forward slashes work on every system.
+std::string assetKey(const std::filesystem::path& path) {
     std::string key = pathToUtf8(path);
     std::replace(key.begin(), key.end(), '\\', '/');
     return key;
@@ -210,7 +214,7 @@ void Editor::addModel(const std::filesystem::path& path) {
     try {
         Entity entity;
         entity.shape = Shape::Model;
-        entity.model = modelKey(path);
+        entity.model = assetKey(path);
         entity.name = pathToUtf8(path.stem()) + " " + std::to_string(scene_.nextId);
         entity.material.baseColor = glm::vec3(1.0f);
         entity.size = models_.load(entity.model).size;
@@ -231,18 +235,61 @@ void Editor::importDroppedFiles() {
         return;
     }
     try {
+        std::vector<std::filesystem::path> maps;
+        std::error_code ignored;
         for (const std::filesystem::path& file : files) {
+            if (isImageFile(file) || std::filesystem::is_directory(file, ignored)) {
+                maps.push_back(file);
+                continue;
+            }
             if (!isModelFile(file)) {
                 throw std::runtime_error("Не удалось добавить " + pathToUtf8(file.filename()) +
-                                         ": поддерживаются модели .fbx, .obj, .glb и .gltf.");
+                                         ": поддерживаются модели .fbx, .obj, .glb и .gltf и текстуры .jpg, .png, .tga и .bmp. "
+                                         "Архив с текстурами сначала распакуйте.");
             }
             const std::filesystem::path imported = importModel(file, kModelFolder);
-            models_.forget(modelKey(imported)); // The file may have replaced an older one.
+            models_.forget(assetKey(imported)); // The file may have replaced an older one.
             addModel(imported);
+        }
+        for (const std::filesystem::path& folder : importMaterials(maps, kMaterialFolder)) {
+            useMaterial(folder);
         }
     } catch (const std::exception& error) {
         showError(error);
     }
+}
+
+void Editor::useMaterial(const std::filesystem::path& folder) {
+    materials_.clear(); // Looked up again when the list is shown.
+    Entity* const chosen = scene_.find(selected_);
+    if (chosen) {
+        chosen->material.maps = assetKey(folder);
+        chosen->material.baseColor = glm::vec3(1.0f);
+        return;
+    }
+    Entity sample;
+    sample.name = loadMaterialInfo(folder).name;
+    sample.size = glm::vec3(2.0f);
+    sample.material.maps = assetKey(folder);
+    sample.material.baseColor = glm::vec3(1.0f);
+    placeInView(std::move(sample));
+    select(0); // So that several materials dropped at once get a sample each.
+}
+
+void Editor::findMaterials() {
+    materials_.clear();
+    std::error_code ignored; // A missing folder simply means that there are no materials yet.
+    for (const auto& entry : std::filesystem::directory_iterator(kMaterialFolder, ignored)) {
+        if (entry.is_directory(ignored) && isMaterialFolder(entry.path())) {
+            try {
+                materials_.push_back({loadMaterialInfo(entry.path()).name, assetKey(entry.path())});
+            } catch (const std::exception& error) {
+                logError(error.what());
+            }
+        }
+    }
+    std::sort(materials_.begin(), materials_.end(),
+              [](const MaterialChoice& a, const MaterialChoice& b) { return a.name < b.name; });
 }
 
 void Editor::placeInView(Entity entity) {
@@ -728,6 +775,60 @@ void Editor::drawModelMenu() {
     ImGui::TextDisabled("Свои модели .fbx, .obj, .glb и .gltf перетащите в окно");
 }
 
+bool Editor::chooseMaterial(const char* label, std::string& folder, const char* noneName) {
+    if (materials_.empty()) {
+        findMaterials();
+    }
+    const auto known = std::find_if(materials_.begin(), materials_.end(),
+                                    [&folder](const MaterialChoice& choice) { return choice.folder == folder; });
+    const std::string shown = folder.empty()                ? (noneName ? noneName : "Без текстур")
+                              : known != materials_.end() ? known->name
+                                                          : folder + " (не найден)";
+    bool changed = false;
+    if (ImGui::BeginCombo(label, shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::IsWindowAppearing()) {
+            findMaterials();
+        }
+        const auto option = [&](const std::string& key, const std::string& name) {
+            ImGui::PushID(key.c_str());
+            if (ImGui::Selectable(name.c_str(), key == folder) && key != folder) {
+                folder = key;
+                changed = true;
+            }
+            ImGui::PopID();
+        };
+        if (noneName) {
+            option("", noneName);
+        }
+        for (const auto& [name, key] : materials_) {
+            option(key, name);
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("Свои текстуры перетащите в окно папкой");
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+void Editor::drawMaterial(Entity& entity) {
+    Material& material = entity.material;
+    const bool isModel = entity.shape == Shape::Model;
+    const bool hadMaps = !material.maps.empty();
+    if (chooseMaterial("Текстуры", material.maps, isModel ? "Свои, из модели" : "Без текстур") && !hadMaps) {
+        material.baseColor = glm::vec3(1.0f); // Shows the colors of the maps as they are.
+    }
+    editColor(isModel || !material.maps.empty() ? "Оттенок" : "Цвет", material.baseColor);
+    if (!material.maps.empty()) {
+        ImGui::SliderFloat("Масштаб рисунка", &material.mapScale, 0.1f, 10.0f, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+        ImGui::SliderFloat("Рельеф", &material.relief, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    } else if (!isModel) {
+        ImGui::SliderFloat("Шероховатость", &material.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Металл", &material.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::Checkbox("Сетка 1 м", &material.grid);
+    }
+}
+
 void Editor::drawPropertiesPanel() {
     ImGui::Begin(kPropertiesPanel);
     Entity* entity = scene_.find(selected_);
@@ -765,15 +866,7 @@ void Editor::drawPropertiesPanel() {
     }
 
     ImGui::SeparatorText("Материал");
-    Material& material = entity->material;
-    if (entity->shape == Shape::Model) {
-        editColor("Оттенок", material.baseColor);
-    } else {
-        editColor("Цвет", material.baseColor);
-        ImGui::SliderFloat("Шероховатость", &material.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SliderFloat("Металл", &material.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::Checkbox("Сетка 1 м", &material.grid);
-    }
+    drawMaterial(*entity);
 
     ImGui::SeparatorText("Физика");
     ImGui::Checkbox("Падает и двигается", &entity->dynamic);
@@ -873,6 +966,12 @@ void Editor::drawLandscapePanel() {
         }
         if (changed) {
             growPlants(scene_);
+        }
+
+        ImGui::SeparatorText("Материалы земли");
+        constexpr const char* kLayers[] = {"Трава##слой", "Почва", "Песок", "Скала"};
+        for (std::size_t i = 0; i < landscape.ground.size(); ++i) {
+            chooseMaterial(kLayers[i], landscape.ground[i], nullptr);
         }
 
         ImGui::SeparatorText("Новый рельеф");

@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -26,7 +27,7 @@ struct Entity {
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 size{1.0f}; // Full extents in metres. Change it with resize().
-    Material material; // Models bring their own materials and only use the color, as a tint.
+    Material material; // Models bring their own materials; they only use the color, as a tint, and the maps.
 
     bool dynamic = false; // Moved by physics while the game runs; otherwise it stays in place.
     float density = 500.0f;
@@ -48,6 +49,10 @@ struct Sun {
 // Unit vector towards the sun; it points below the horizon at night.
 glm::vec3 directionToSun(const Sun& sun);
 
+// Folders with texture maps for grass, soil, sand and rock, in this order.
+using GroundMaterials = std::array<std::string, 4>;
+inline const GroundMaterials kDefaultGround{"materials/grass", "materials/soil", "materials/sand", "materials/rock"};
+
 // The ground, plants and sea. Change it with setTerrain() and growPlants(), which keep the plants
 // on the ground. Terrain and plants are shared between copies of a scene, which keeps undo cheap.
 struct Landscape {
@@ -57,11 +62,12 @@ struct Landscape {
     float seaLevel = 0.0f;
     float grass = 1.0f; // From 0 to 1, like the density of the plants.
     float plantDensity = 0.7f;
+    GroundMaterials ground = kDefaultGround;
 
     bool operator==(const Landscape& other) const {
         const bool sameTerrain = terrain == other.terrain || (terrain && other.terrain && *terrain == *other.terrain);
         return sameTerrain && sea == other.sea && seaLevel == other.seaLevel && grass == other.grass &&
-               plantDensity == other.plantDensity;
+               plantDensity == other.plantDensity && ground == other.ground;
     }
 };
 

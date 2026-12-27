@@ -4,6 +4,8 @@
 #include "textures.glsl"
 #include "lighting.glsl"
 #include "ground.glsl"
+#include "projection.glsl"
+#include "ground_maps.glsl"
 
 layout(location = 0) in vec3 inWorldPosition;
 layout(location = 1) in vec3 inNormal;
@@ -58,6 +60,9 @@ vec3 mappedNormal(Instance instance, vec3 normal) {
 
 void main() {
     Instance instance = instances[inInstance];
+    // Derivatives are only defined before the first branch.
+    vec3 positionDx = dFdx(inWorldPosition);
+    vec3 positionDy = dFdy(inWorldPosition);
     vec4 base = instance.baseColor * sampleMaterial(instance.textures.x, inUv);
     uint alphaMode = instance.more.z;
     float alpha = 1.0;
@@ -91,19 +96,38 @@ void main() {
         faceNormal = normal = normalize(inNormal);
         translucency = 0.6;
     }
+    ProjectedPoint point;
+    point.position = inWorldPosition;
+    point.dx = positionDx;
+    point.dy = positionDy;
+    point.normal = faceNormal;
+    point.toCamera = frame.cameraPositionExposure.xyz - inWorldPosition;
+    point.away = length(point.toCamera);
+    point.toCamera /= point.away;
     if ((instance.more.y & FLAG_TERRAIN) != 0u) {
-        Ground ground = groundAt(inWorldPosition, faceNormal.y);
-        float away = distance(inWorldPosition, frame.cameraPositionExposure.xyz);
-        float variation = 0.72 + 0.56 * roughNoise(inWorldPosition.xz * 3.1 + inWorldPosition.y * 2.9);
-        baseColor = ground.color * mix(variation, 1.0, smoothstep(30.0, 120.0, away));
+        GroundLook ground = groundLook(groundAt(inWorldPosition, faceNormal.y), point);
+        baseColor = ground.color;
+        normal = ground.normal;
         roughness = ground.roughness;
-        float strength = ground.bumps * (1.0 - smoothstep(20.0, 90.0, away));
-        if (strength > 0.0) {
-            vec2 p = inWorldPosition.xz * 2.3 + inWorldPosition.y * vec2(1.7, 1.3);
-            const float E = 0.15;
-            vec2 slope = 1.4 * (vec2(roughNoise(p + vec2(E, 0.0)), roughNoise(p + vec2(0.0, E))) - roughNoise(p));
-            normal = normalize(normal - vec3(slope.x, 0.0, slope.y) / E * 0.25 * strength);
-        }
+        occlusion = ground.occlusion;
+    } else if ((instance.more.y & FLAG_PROJECTED) != 0u) {
+        // Measured from the middle of the object along its own axes, so that the maps move with it.
+        mat3 toWorld = mat3(normalize(instance.model[0].xyz), normalize(instance.model[1].xyz), normalize(instance.model[2].xyz));
+        point.position = (inWorldPosition - instance.model[3].xyz) * toWorld;
+        point.dx = positionDx * toWorld;
+        point.dy = positionDy * toWorld;
+        point.normal = faceNormal * toWorld;
+        point.toCamera = point.toCamera * toWorld;
+        vec2 sizeDepth = unpackHalf2x16(instance.more.w);
+        MapSet maps = MapSet(instance.textures.x, instance.textures.y, instance.textures.z, sizeDepth.x, sizeDepth.y);
+        float alongNormal;
+        Look look = projectMaps(maps, point, false, alongNormal);
+        look.bumps *= instance.emissiveNormalScale.w;
+        baseColor = instance.baseColor.rgb * look.color;
+        normal = normalize(toWorld * (point.normal * alongNormal + look.bumps));
+        occlusion = mix(1.0, look.surface.r, instance.surface.z);
+        roughness = clamp(look.surface.g * instance.surface.x, 0.045, 1.0);
+        metallic = look.surface.b * instance.surface.y;
     }
 
     vec3 color = shade(inWorldPosition, faceNormal, normal, baseColor, metallic, roughness, occlusion, translucency,

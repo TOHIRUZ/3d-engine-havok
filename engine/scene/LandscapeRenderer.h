@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer/Renderer.h"
+#include "scene/MaterialTextures.h"
 #include "scene/Scene.h"
 #include "world/Vegetation.h"
 
@@ -14,7 +15,7 @@ namespace engine {
 // coarser with distance; after a change only the chunks that look different are built again.
 class LandscapeRenderer {
 public:
-    explicit LandscapeRenderer(Renderer& renderer) : renderer_(renderer) {}
+    LandscapeRenderer(Renderer& renderer, MaterialTextures& materials) : renderer_(renderer), materials_(materials) {}
 
     void draw(const Landscape& landscape, const glm::vec3& cameraPosition, float time);
 
@@ -36,6 +37,7 @@ private:
     };
 
     Renderer& renderer_;
+    MaterialTextures& materials_;
     std::shared_ptr<const Terrain> terrain_; // What the meshes show.
     std::vector<std::array<MeshHandle, kDetails>> chunks_;
     std::vector<glm::vec3> chunkCenters_;

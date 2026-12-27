@@ -23,6 +23,8 @@ layout(set = 0, binding = 0, std140) uniform Frame {
     uvec4 frameIndex;
     vec4 terrain;                // Samples per side or zero, their spacing, sea level, amount of grass.
     vec4 time;                   // Seconds since the start, amount of clouds.
+    uvec4 groundMaps[4];         // Textures of grass, soil, sand and rock, see MapSet; w: depth of the relief.
+    vec4 groundColors[4];        // Their average colors; w: metres after which they repeat.
 } frame;
 
 const uint ALPHA_OPAQUE = 0u;
@@ -35,12 +37,13 @@ struct Instance {
     vec4 emissiveNormalScale;
     vec4 surface;   // Roughness, metallic, occlusion strength, alpha cutoff.
     uvec4 textures; // Base color, normal, metallic-roughness, emissive.
-    uvec4 more;     // Occlusion texture, flags, alpha mode.
+    uvec4 more;     // Occlusion texture, flags, alpha mode, size and depth of projected textures.
 };
 
 const uint FLAG_GRID = 1u;
 const uint FLAG_TERRAIN = 2u;
 const uint FLAG_FOLIAGE = 4u;
+const uint FLAG_PROJECTED = 8u;
 
 layout(set = 0, binding = 1, std430) readonly buffer Instances {
     Instance instances[];

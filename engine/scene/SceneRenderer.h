@@ -3,6 +3,7 @@
 #include "assets/ModelLibrary.h"
 #include "renderer/Renderer.h"
 #include "scene/LandscapeRenderer.h"
+#include "scene/MaterialTextures.h"
 #include "scene/Scene.h"
 
 #include <unordered_map>
@@ -31,6 +32,7 @@ private:
 
     Renderer& renderer_;
     ModelLibrary& models_;
+    MaterialTextures materials_;
     LandscapeRenderer landscape_;
     MeshHandle box_;
     MeshHandle sphere_;

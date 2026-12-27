@@ -42,7 +42,7 @@ void main() {
     vec3 position = vec3(root.x, ground, root.y);
     Ground look = groundAt(position, normal.y);
     float chance = hash(seed + 104729.0);
-    float cover = smoothstep(0.25, 0.75, look.grass) * frame.terrain.w * smoothstep(FARTHEST, FARTHEST * 0.5, away);
+    float cover = smoothstep(0.25, 0.75, look.cover[GRASS]) * frame.terrain.w * smoothstep(FARTHEST, FARTHEST * 0.5, away);
     if (chance > cover) {
         return;
     }
@@ -66,6 +66,6 @@ void main() {
     outNormal = normalize(normal + 0.35 * vec3(lean.x, 0.0, lean.y));
     // Darker at the root, where little light arrives; dry blades are yellow.
     vec3 fresh = mix(vec3(0.075, 0.125, 0.025), vec3(0.17, 0.16, 0.05), 0.75 * noise(root * 0.11 + 40.0) + 0.35 * random.y * random.y);
-    outColor = mix(look.color, fresh * mix(0.45, 1.5, shape.y), smoothstep(FARTHEST, FARTHEST * 0.5, away));
+    outColor = mix(averageGroundColor(look, root), fresh * mix(0.45, 1.5, shape.y), smoothstep(FARTHEST, FARTHEST * 0.5, away));
     gl_Position = frame.viewProjection * vec4(position, 1.0);
 }

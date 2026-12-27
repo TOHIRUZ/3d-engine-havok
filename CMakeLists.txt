@@ -23,6 +23,10 @@ add_library(engine STATIC
     engine/assets/ModelFormats.h
     engine/assets/ModelLibrary.cpp
     engine/assets/ModelLibrary.h
+    engine/assets/SurfaceMaps.cpp
+    engine/assets/SurfaceMaps.h
+    engine/assets/TextureFiles.cpp
+    engine/assets/TextureFiles.h
     engine/core/FixedTimestep.h
     engine/core/History.h
     engine/core/Log.cpp
@@ -66,6 +70,8 @@ add_library(engine STATIC
     engine/scene/LandscapeRenderer.cpp
     engine/scene/LandscapeRenderer.h
     engine/scene/Material.h
+    engine/scene/MaterialTextures.cpp
+    engine/scene/MaterialTextures.h
     engine/scene/Scene.cpp
     engine/scene/Scene.h
     engine/scene/SceneFile.cpp
@@ -126,6 +132,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(engine_tests tests/tests.cpp)
     target_link_libraries(engine_tests PRIVATE engine)
-    target_compile_definitions(engine_tests PRIVATE MODELS_DIR="${CMAKE_SOURCE_DIR}/models")
+    target_compile_definitions(engine_tests PRIVATE MODELS_DIR="${CMAKE_SOURCE_DIR}/models"
+                               MATERIALS_DIR="${CMAKE_SOURCE_DIR}/materials")
     add_test(NAME engine_tests COMMAND engine_tests)
 endif()

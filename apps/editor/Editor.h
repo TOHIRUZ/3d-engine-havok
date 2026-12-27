@@ -38,6 +38,10 @@ private:
     void drawViewport(double frameTime);
     void drawObjectsPanel();
     void drawModelMenu();
+    // Lets the user choose a material folder; returns whether the choice changed. The first entry
+    // stands for no texture maps and is left out when it has no name.
+    bool chooseMaterial(const char* label, std::string& folder, const char* noneName);
+    void drawMaterial(engine::Entity& entity);
     void drawPropertiesPanel();
     void drawEnvironmentPanel();
     void drawLandscapePanel();
@@ -59,6 +63,8 @@ private:
     void addModel(const std::filesystem::path& path);
     void placeInView(engine::Entity entity);
     void importDroppedFiles();
+    void useMaterial(const std::filesystem::path& folder);
+    void findMaterials();
     void duplicateSelected();
     void deleteSelected();
     void focusSelected();
@@ -115,6 +121,11 @@ private:
     std::function<void()> afterSaving_;
     std::vector<std::filesystem::path> sceneFiles_;
     std::vector<std::filesystem::path> modelFiles_;
+    struct MaterialChoice {
+        std::string name;
+        std::string folder;
+    };
+    std::vector<MaterialChoice> materials_; // Sorted by name.
     std::string saveName_;
     std::string errorText_;
     std::string title_;

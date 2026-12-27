@@ -10,6 +10,10 @@
 namespace engine {
 namespace {
 
+// Colors of grass, soil, sand and rock without texture maps.
+constexpr std::array<glm::vec3, 4> kPlainGround{glm::vec3(0.09f, 0.11f, 0.028f), glm::vec3(0.16f, 0.115f, 0.07f),
+                                                glm::vec3(0.46f, 0.38f, 0.26f), glm::vec3(0.23f, 0.22f, 0.2f)};
+
 // A square part of the terrain. Its edges hang down a little, which hides the gaps to
 // neighbours with another level of detail.
 MeshData chunkMesh(const Terrain& terrain, int firstX, int firstZ, int quads, int step) {
@@ -106,6 +110,7 @@ void LandscapeRenderer::updateTerrain(const std::shared_ptr<const Terrain>& terr
 void LandscapeRenderer::loadPlants() {
     for (int kind = 0; kind < kPlantKinds; ++kind) {
         for (int variant = 0; variant < kPlantVariants; ++variant) {
+            const bool rock = static_cast<PlantKind>(kind) == PlantKind::Rock;
             const PlantModel model = makePlant(static_cast<PlantKind>(kind), variant);
             std::vector<TextureHandle> textures;
             for (const TextureData& texture : model.textures) {
@@ -124,6 +129,9 @@ void LandscapeRenderer::loadPlants() {
                     if (part.material.baseColorTexture) {
                         surface.baseColorTexture = textures.at(*part.material.baseColorTexture);
                     }
+                    if (const MaterialMaps* maps = surface.foliage || rock ? nullptr : materials_.find("materials/bark")) {
+                        applyMaps(surface, *maps);
+                    }
                     result.push_back({renderer_.createMesh(part.mesh), surface});
                 }
                 return result;
@@ -140,6 +148,10 @@ void LandscapeRenderer::draw(const Landscape& landscape, const glm::vec3& camera
     surroundings.time = time;
     if (landscape.terrain) {
         surroundings.grass = landscape.grass;
+        for (std::size_t i = 0; i < surroundings.ground.size(); ++i) {
+            const MaterialMaps* const maps = landscape.ground[i].empty() ? nullptr : materials_.find(landscape.ground[i]);
+            surroundings.ground[i] = maps ? *maps : MaterialMaps{.averageColor = kPlainGround[i]};
+        }
         if (landscape.terrain != terrain_) {
             updateTerrain(landscape.terrain);
         }
@@ -172,8 +184,15 @@ void LandscapeRenderer::draw(const Landscape& landscape, const glm::vec3& camera
             const glm::mat4 transform =
                 glm::scale(glm::rotate(glm::translate(glm::mat4(1.0f), plant.position), plant.yaw, glm::vec3(0, 1, 0)),
                            glm::vec3(plant.scale));
+            const MaterialMaps& cliff = surroundings.ground[3]; // Rocks look like pieces of the mountains.
+            const bool textured = plant.kind == PlantKind::Rock && cliff.color.index != 0;
             for (const Part& part : distance < (small ? 55.0f : 100.0f) ? parts.detailed : parts.simple) {
-                renderer_.draw(part.mesh, transform, part.surface);
+                Surface surface = part.surface;
+                if (textured) {
+                    surface.baseColor = glm::vec4(1.0f);
+                    applyMaps(surface, cliff);
+                }
+                renderer_.draw(part.mesh, transform, surface);
             }
         }
     }

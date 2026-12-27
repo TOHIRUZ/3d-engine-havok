@@ -2,6 +2,8 @@
 
 #include <glm/glm.hpp>
 
+#include <string>
+
 namespace engine {
 
 struct Material {
@@ -9,6 +11,11 @@ struct Material {
     float roughness = 0.6f;
     float metallic = 0.0f;
     bool grid = false; // Overlays a one-metre world grid, for floors without textures.
+    // Folder with texture maps, see SurfaceMaps.h; empty for a plain surface. The maps replace
+    // roughness and metallic and are tinted by the color.
+    std::string maps;
+    float mapScale = 1.0f; // Enlarges the pattern of the maps.
+    float relief = 1.0f;   // Strengthens or weakens their bumps.
 
     bool operator==(const Material&) const = default;
 };

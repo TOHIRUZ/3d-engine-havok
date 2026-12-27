@@ -73,6 +73,8 @@ struct FrameUniforms {
     glm::uvec4 frameIndex;
     glm::vec4 terrain;
     glm::vec4 time;
+    std::array<glm::uvec4, 4> groundMaps;
+    std::array<glm::vec4, 4> groundColors;
 };
 
 struct InstanceData {
@@ -81,13 +83,14 @@ struct InstanceData {
     glm::vec4 emissiveNormalScale;
     glm::vec4 surface; // Roughness, metallic, occlusion strength, alpha cutoff.
     glm::uvec4 textures; // Base color, normal, metallic-roughness, emissive.
-    glm::uvec4 more;     // Occlusion texture, flags, alpha mode.
+    glm::uvec4 more;     // Occlusion texture, flags, alpha mode, size and depth of projected textures.
 };
 
 // The FLAG_ constants of shaders/common.glsl.
 constexpr std::uint32_t kGridFlag = 1;
 constexpr std::uint32_t kTerrainFlag = 2;
 constexpr std::uint32_t kFoliageFlag = 4;
+constexpr std::uint32_t kProjectedFlag = 8;
 
 // One queued draw() call.
 struct DrawItem {
@@ -431,8 +434,9 @@ public:
         item.instance.textures = {surface.baseColorTexture.index, surface.normalTexture.index,
                                   surface.metallicRoughnessTexture.index, surface.emissiveTexture.index};
         item.instance.more = {surface.occlusionTexture.index, (surface.grid ? kGridFlag : 0) | (surface.terrain ? kTerrainFlag : 0) |
-                                  (surface.foliage ? kFoliageFlag : 0),
-                              static_cast<std::uint32_t>(surface.alphaMode), 0};
+                                  (surface.foliage ? kFoliageFlag : 0) | (surface.projectedSize > 0.0f ? kProjectedFlag : 0),
+                              static_cast<std::uint32_t>(surface.alphaMode),
+                              glm::packHalf2x16({surface.projectedSize, surface.depth})};
         items_.push_back(item);
     }
 
@@ -867,6 +871,12 @@ private:
         uniforms.terrain = {terrainSamples_, terrainSpacing_, surroundings_.sea ? surroundings_.seaLevel : -1000.0f,
                             surroundings_.grass};
         uniforms.time = {surroundings_.time, lighting.clouds, 0.0f, 0.0f};
+        for (std::size_t i = 0; i < surroundings_.ground.size(); ++i) {
+            const MaterialMaps& maps = surroundings_.ground[i];
+            uniforms.groundMaps[i] = {maps.color.index, maps.normal.index, maps.surface.index,
+                                      glm::floatBitsToUint(maps.depth)};
+            uniforms.groundColors[i] = glm::vec4(maps.averageColor, maps.size);
+        }
         std::memcpy(frame.uniforms.mapped, &uniforms, sizeof(uniforms));
 
         std::array<Volume, kPasses> volumes;

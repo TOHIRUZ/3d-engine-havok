@@ -1,11 +1,14 @@
 // The look of the landscape. Needs common.glsl.
 #include "noise.glsl"
 
+const int GRASS = 0;
+const int SOIL = 1;
+const int SAND = 2;
+const int ROCK = 3;
+
 struct Ground {
-    vec3 color;
-    float roughness;
-    float grass; // How much of the ground grass covers, from 0 to 1.
-    float bumps;
+    vec4 cover; // How much of the ground is grass, soil, sand and rock.
+    float wet;  // From 0 to 1.
 };
 
 // `up` is the vertical part of the normal.
@@ -14,19 +17,26 @@ Ground groundAt(vec3 position, float up) {
     float aboveSea = position.y - frame.terrain.z;
     float beach = 1.0 - smoothstep(1.2, 2.6, aboveSea + (patches - 0.5) * 1.6);
     float cliff = 1.0 - smoothstep(0.7, 0.82, up + (patches - 0.5) * 0.12);
-    float bare = smoothstep(0.62, 0.78, patches) * 0.7;
-
-    vec3 grass = mix(vec3(0.055, 0.085, 0.02), vec3(0.13, 0.14, 0.035), noise(position.xz * 0.11 + 40.0));
-    vec3 soil = vec3(0.16, 0.115, 0.07);
-    vec3 sand = vec3(0.46, 0.38, 0.26);
-    vec3 rock = mix(vec3(0.17, 0.16, 0.15), vec3(0.3, 0.28, 0.25), noise(vec2(position.x + position.z, position.y * 3.0) * 0.4));
+    float bare = smoothstep(0.6, 0.76, patches) * 0.85;
 
     Ground ground;
-    ground.color = mix(grass, soil, bare);
-    ground.color = mix(ground.color, sand * mix(0.45, 1.0, smoothstep(0.0, 0.7, aboveSea)), beach); // Wet at the water.
-    ground.color = mix(ground.color, rock, cliff);
-    ground.grass = (1.0 - bare) * (1.0 - beach) * (1.0 - cliff);
-    ground.roughness = mix(0.95, mix(0.35, 0.9, smoothstep(0.0, 0.5, aboveSea)), beach * (1.0 - cliff));
-    ground.bumps = mix(mix(0.5, 0.18, beach), 1.4, cliff);
+    ground.cover = vec4((1.0 - bare) * (1.0 - beach) * (1.0 - cliff), bare * (1.0 - beach) * (1.0 - cliff),
+                        beach * (1.0 - cliff), cliff);
+    ground.wet = 1.0 - smoothstep(0.0, 0.7, aboveSea);
     return ground;
+}
+
+// Wet sand and stones are darker.
+vec3 wetColor(vec3 color, float wet) { return color * mix(1.0, 0.45, wet); }
+
+// Lighter and darker areas many metres wide.
+float groundTint(vec2 position) { return 0.78 + 0.44 * (0.6 * noise(position * 0.045 + 7.0) + 0.4 * noise(position * 0.17 + 40.0)); }
+
+// The color from far away, without details.
+vec3 averageGroundColor(Ground ground, vec2 position) {
+    vec3 color = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        color += ground.cover[i] * frame.groundColors[i].rgb;
+    }
+    return wetColor(color, ground.wet) * groundTint(position);
 }

@@ -1,4 +1,7 @@
+#include "assets/SurfaceMaps.h"
+#include "assets/TextureFiles.h"
 #include "core/FixedTimestep.h"
+#include "core/Path.h"
 #include "core/History.h"
 #include "physics/PhysicsWorld.h"
 #include "renderer/Atmosphere.h"
@@ -8,6 +11,7 @@
 #include "scene/SceneFile.h"
 #include "scene/SceneRuntime.h"
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -203,6 +207,9 @@ void sceneSurvivesSaving() {
     CHECK(edited == scene);
     edited.sun.time = 20;
     CHECK(!(edited == scene));
+    edited.landscape.sea = true;
+    edited.landscape.ground[1] = "materials/gravel";
+    CHECK(sceneFromJson(sceneToJson(edited)) == edited);
 
     const auto path = std::filesystem::temp_directory_path() / pathFromUtf8("Проверка сцены.json");
     saveScene(scene, path);
@@ -228,6 +235,8 @@ void badSceneFilesAreRejected() {
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","position":"here"}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","rotation":[0,0,0,0]}]})"));
     CHECK(rejected(R"({"format":"engine-scene","version":2,"objects":[{"shape":"model","model":"../secret.glb"}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":2,"objects":[{"shape":"box","material":{"maps":"/etc"}}]})"));
+    CHECK(rejected(R"({"format":"engine-scene","version":2,"objects":[],"landscape":{"ground":{"sand":"../x"}}})"));
     // Missing values fall back to defaults and impossible ones are limited.
     const Scene scene =
         sceneFromJson(R"({"format":"engine-scene","version":1,"objects":[{"shape":"box","size":[-1,0,2]}]})");
@@ -447,6 +456,91 @@ void modelsTakePartInTheGame() {
     CHECK(glm::distance(entity.size, before * 2.0f) < 1e-3f);
 }
 
+// An uncompressed TGA image of one color.
+void writeImage(const std::filesystem::path& path, std::array<std::uint8_t, 3> rgb, std::uint8_t size = 4) {
+    std::ofstream stream(path, std::ios::binary);
+    const std::array<std::uint8_t, 18> header{0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, size, 0, size, 0, 24, 0};
+    stream.write(reinterpret_cast<const char*>(header.data()), header.size());
+    for (int i = 0; i < size * size; ++i) {
+        stream.put(static_cast<char>(rgb[2])).put(static_cast<char>(rgb[1])).put(static_cast<char>(rgb[0]));
+    }
+}
+
+void mapsAreRecognizedByName() {
+    const auto kind = [](const char* name) { return classifyTexture(name).kind; };
+    CHECK(kind("Rock030_2K-JPG_Color.jpg") == MapKind::Color);
+    CHECK(kind("Rock030_2K-JPG_NormalGL.jpg") == MapKind::Normal);
+    CHECK(kind("Rock030_2K-JPG_AmbientOcclusion.jpg") == MapKind::Occlusion);
+    CHECK(kind("Rock030_2K-JPG_Displacement.jpg") == MapKind::Height);
+    CHECK(classifyTexture("Rock030_2K-JPG_Color.jpg").set == classifyTexture("Rock030_2K-JPG_Roughness.jpg").set);
+    CHECK(kind("red_brick_03_diff_1k.jpg") == MapKind::Color);
+    CHECK(kind("red_brick_03_nor_gl_1k.jpg") == MapKind::Normal);
+    CHECK(kind("red_brick_03_arm_1k.jpg") == MapKind::Packed);
+    CHECK(kind("red_brick_03_disp_1k.png") == MapKind::Height);
+    CHECK(classifyTexture("red_brick_03_diff_1k.jpg").set == classifyTexture("red_brick_03_nor_gl_1k.jpg").set);
+    CHECK(kind("preview.jpg") == MapKind::Unknown);
+    CHECK(hasInvertedGreen("Rock030_NormalDX.jpg") && hasInvertedGreen("brick_nor_dx_1k.jpg"));
+    CHECK(!hasInvertedGreen("Rock030_NormalGL.jpg"));
+}
+
+void materialsAreImported() {
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "engine-material-test";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path source = root / "source";
+    std::filesystem::create_directories(source);
+    writeImage(source / "Wall_Color.tga", {255, 0, 0});
+    writeImage(source / "Wall_NormalDX.tga", {128, 28, 255});
+    writeImage(source / "Wall_Roughness.tga", {100, 100, 100}, 8);
+    writeImage(source / "Wall_Metalness.tga", {50, 50, 50}, 2);
+    writeImage(source / "Other_Color.tga", {0, 255, 0});
+    CHECK(isMaterialFolder(source));
+    CHECK(!isMaterialFolder(root));
+
+    // All files of one material, dropped at once, give one material.
+    const std::vector<std::filesystem::path> dropped{source / "Wall_Roughness.tga", source / "Wall_Color.tga"};
+    const auto imported = importMaterials(dropped, root / "materials");
+    CHECK(imported.size() == 1);
+    CHECK(!std::filesystem::exists(imported.at(0) / "Other_Color.tga"));
+
+    const SurfaceMaps maps = loadSurfaceMaps(imported.at(0));
+    CHECK(maps.color.width == 4 && maps.color.srgb && !maps.hasHeight);
+    CHECK(near(maps.averageColor.r, 1.0f, 1e-3f) && near(maps.averageColor.g, 0.0f, 1e-3f));
+    CHECK(maps.normal && maps.normal->pixels[1] == 227); // Turned to point up.
+    CHECK(maps.surface.width == 8); // As large as the largest of its parts.
+    CHECK(maps.surface.pixels[0] == 255 && maps.surface.pixels[1] == 100 && maps.surface.pixels[2] == 50);
+
+    // A second import must not replace the first.
+    const auto again = importMaterials(std::vector<std::filesystem::path>{source / "Wall_Color.tga"}, root / "materials");
+    CHECK(again.size() == 1 && again.at(0) != imported.at(0));
+
+    bool rejected = false;
+    try {
+        importMaterials(std::vector<std::filesystem::path>{root}, root / "materials");
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    CHECK(rejected);
+    std::filesystem::remove_all(root);
+}
+
+void suppliedMaterialsAreComplete() {
+    int count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(MATERIALS_DIR)) {
+        if (!entry.is_directory()) {
+            continue;
+        }
+        ++count;
+        const SurfaceMaps maps = loadSurfaceMaps(entry.path());
+        const MaterialInfo info = loadMaterialInfo(entry.path());
+        CHECK(maps.normal && maps.hasHeight && maps.color.width >= 1024);
+        CHECK(!info.name.empty() && info.size > 0.1f && info.depth > 0.0f && info.depth < info.size * 0.2f);
+    }
+    CHECK(count >= 4);
+    for (const std::string& folder : kDefaultGround) {
+        CHECK(isMaterialFolder(std::filesystem::path(MATERIALS_DIR).parent_path() / folder));
+    }
+}
+
 } // namespace
 
 void walkerFollowsTheGround() {
@@ -539,6 +633,9 @@ void brushesShapeTheGround() {
 }
 
 int main() {
+    mapsAreRecognizedByName();
+    materialsAreImported();
+    suppliedMaterialsAreComplete();
     oldScenesKeepTheirSun();
     sunFollowsTheTime();
     modelsAreLoaded();
