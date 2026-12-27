@@ -29,8 +29,13 @@ struct Options {
     bool validation = true;
 #endif
     bool vsync = true;
+    bool globalIllumination = true;
+    int width = 1600;
+    int height = 900;
     bool help = false;
     std::optional<std::string> scenePath;
+    bool island = false;
+    std::optional<Camera> camera;
     std::optional<std::string> capturePath;
     double captureTime = 3.0;
 };
@@ -39,6 +44,10 @@ constexpr const char* kHelp = R"(Usage: sandbox [options]
   --scene FILE.json    Play a scene saved in the editor instead of the demo
   --validation         Turn on the Vulkan validation layers (on by default in Debug builds)
   --no-vsync           Do not limit the frame rate to the display
+  --island             Play on an island with mountains and forests
+  --camera X,Y,Z,YAW,PITCH  Start position in metres and view angles in degrees
+  --size WxH           Size of the window (default 1600x900)
+  --no-gi              Turn off light bouncing between surfaces, which is faster
   --capture FILE.bmp   Simulate, save one frame and exit
   --capture-time SEC   Simulated seconds before the capture (default 3)
   --help               Show this text
@@ -46,9 +55,10 @@ constexpr const char* kHelp = R"(Usage: sandbox [options]
 Controls
   Hold right mouse     Look around
   W A S D, Q E         Move, down and up
+  F                    Walk or fly; Shift runs and Space jumps when walking
   Shift, mouse wheel   Move faster, change the speed
   Left mouse           Shoot a ball
-  Space                Pause or resume physics
+  Space                Pause or resume physics (when flying)
   R                    Reset the scene
   Esc                  Quit
 )";
@@ -67,6 +77,26 @@ Options parseOptions(int argc, char** argv) {
             options.validation = true;
         } else if (argument == "--no-vsync") {
             options.vsync = false;
+        } else if (argument == "--island") {
+            options.island = true;
+        } else if (argument == "--camera") {
+            const std::string numbers = value();
+            Camera camera;
+            if (std::sscanf(numbers.c_str(), "%f,%f,%f,%f,%f", &camera.position.x, &camera.position.y,
+                            &camera.position.z, &camera.yaw, &camera.pitch) != 5) {
+                throw std::invalid_argument("The camera needs X,Y,Z,YAW,PITCH");
+            }
+            camera.yaw = glm::radians(camera.yaw);
+            camera.pitch = glm::radians(camera.pitch);
+            options.camera = camera;
+        } else if (argument == "--size") {
+            const std::string size = value();
+            if (std::sscanf(size.c_str(), "%dx%d", &options.width, &options.height) != 2 || options.width < 1 ||
+                options.height < 1) {
+                throw std::invalid_argument("The size must look like 1600x900");
+            }
+        } else if (argument == "--no-gi") {
+            options.globalIllumination = false;
         } else if (argument == "--scene") {
             options.scenePath = value();
         } else if (argument == "--capture") {
@@ -84,7 +114,7 @@ Options parseOptions(int argc, char** argv) {
 
 // Simulates a fixed amount of time as fast as possible, so that the saved frame is repeatable.
 void runCapture(const Options& options, Window& window, Renderer& renderer, const Scene& scene, ModelLibrary& models) {
-    const Camera camera = makeStartCamera();
+    const Camera camera = options.camera.value_or(makeStartCamera(scene));
     SceneRenderer sceneRenderer(renderer, models);
     SceneRuntime game(scene, models);
     constexpr double kFrame = 1.0 / 60.0;
@@ -95,15 +125,17 @@ void runCapture(const Options& options, Window& window, Renderer& renderer, cons
         }
         game.update(kFrame);
     }
-    // The first few frames only exercise every frame in flight.
-    for (int i = 0; i < 100; ++i) {
-        if (i == 4) {
+    // Light needs a while to spread from surface to surface.
+    constexpr int kWarmUp = 40;
+    for (int i = 0; i < kWarmUp + 100; ++i) {
+        if (i == kWarmUp) {
             renderer.captureNextFrame(*options.capturePath);
         }
         window.pollEvents();
         game.draw(sceneRenderer);
+        sceneRenderer.draw(scene.landscape, camera.position, static_cast<float>(options.captureTime + i * kFrame));
         renderer.render(camera, scene.lighting());
-        if (i >= 4 && !renderer.capturePending()) {
+        if (i >= kWarmUp && !renderer.capturePending()) {
             return;
         }
     }
@@ -121,13 +153,17 @@ void drawOverlay(const std::string& text) {
     ImGui::End();
 }
 
-void runInteractive(Window& window, Renderer& renderer, const Scene& scene, ModelLibrary& models) {
+void runInteractive(const Options& options, Window& window, Renderer& renderer, const Scene& scene, ModelLibrary& models) {
     std::cout << kHelp << std::endl;
     using Clock = std::chrono::steady_clock;
     const Lighting lighting = scene.lighting();
     SceneRenderer sceneRenderer(renderer, models);
     auto game = std::make_unique<SceneRuntime>(scene, models);
-    Camera camera = makeStartCamera();
+    const Camera start = options.camera.value_or(makeStartCamera(scene));
+    Camera camera = start;
+    if (scene.landscape.terrain) {
+        game->startWalking(camera.position);
+    }
     FlyCameraController controller;
     bool paused = false;
     auto previousTime = Clock::now();
@@ -147,18 +183,35 @@ void runInteractive(Window& window, Renderer& renderer, const Scene& scene, Mode
         if (window.wasPressed(Key::Escape)) {
             window.requestClose();
         }
-        if (window.wasPressed(Key::Space)) {
-            paused = !paused;
-        }
         if (window.wasPressed(Key::R)) {
+            const bool walking = game->walking();
             game = std::make_unique<SceneRuntime>(scene, models);
+            camera = start;
+            if (walking) {
+                game->startWalking(camera.position);
+            }
         }
-        controller.update(camera, window, static_cast<float>(frameTime), {});
+        if (window.wasPressed(Key::F)) {
+            game->walking() ? game->stopWalking() : game->startWalking(camera.position);
+        }
+        if (game->walking()) {
+            window.captureCursor(true);
+            lookAround(camera, window);
+            game->walk(walkingVelocity(camera, window), window.wasPressed(Key::Space));
+        } else {
+            if (window.wasPressed(Key::Space)) {
+                paused = !paused;
+            }
+            controller.update(camera, window, static_cast<float>(frameTime), {});
+        }
         if (window.wasPressed(MouseButton::Left)) {
             game->shootBall(camera.position, camera.forward());
         }
-        if (!paused) {
+        if (!paused || game->walking()) {
             game->update(frameTime);
+        }
+        if (game->walking()) {
+            camera.position = game->eyePosition();
         }
 
         renderer.beginUi();
@@ -167,6 +220,7 @@ void runInteractive(Window& window, Renderer& renderer, const Scene& scene, Mode
                       paused ? "\nПауза" : "");
         drawOverlay(text);
         game->draw(sceneRenderer);
+        sceneRenderer.draw(scene.landscape, camera.position, static_cast<float>(ImGui::GetTime()));
         renderer.render(camera, lighting);
     }
 }
@@ -182,14 +236,17 @@ int main(int argc, char** argv) {
             return 0;
         }
         interactive = !options.capturePath;
-        Window window(1600, 900, "Engine sandbox");
+        Window window(options.width, options.height, "Engine sandbox");
         Renderer renderer(window, {options.validation, options.vsync});
-        const Scene scene = options.scenePath ? loadScene(pathFromUtf8(*options.scenePath)) : makeDemoScene();
+        renderer.setGlobalIllumination(options.globalIllumination);
+        const Scene scene = options.scenePath ? loadScene(pathFromUtf8(*options.scenePath))
+                            : options.island  ? makeIslandScene()
+                                              : makeDemoScene();
         ModelLibrary models;
         if (options.capturePath) {
             runCapture(options, window, renderer, scene, models);
         } else {
-            runInteractive(window, renderer, scene, models);
+            runInteractive(options, window, renderer, scene, models);
         }
         // Lets automated runs fail on Vulkan misuse.
         return renderer.validationErrorCount() == 0 ? 0 : 1;

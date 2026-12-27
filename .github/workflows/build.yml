@@ -17,11 +17,11 @@ jobs:
       - run: cmake --preset windows
       - run: cmake --build --preset windows --parallel
       - run: ctest --preset windows
-      # The programs expect the models next to them.
+      # The programs expect the models and materials next to them.
       - run: |
           New-Item -ItemType Directory dist
           Copy-Item build/bin/Release/editor.exe, build/bin/Release/sandbox.exe dist
-          Copy-Item models dist -Recurse
+          Copy-Item models, materials dist -Recurse
       - uses: actions/upload-artifact@v7
         with:
           name: engine-windows
@@ -41,7 +41,7 @@ jobs:
       - run: cmake --build --preset linux
       - run: ctest --preset linux
       # Renders on the CPU; fails on any Vulkan validation error.
-      - run: xvfb-run -a build/bin/sandbox --validation --capture sandbox.bmp
+      - run: xvfb-run -a build/bin/sandbox --validation --size 960x540 --capture sandbox.bmp
       - run: xvfb-run -a build/bin/editor --validation --capture editor.bmp
       - uses: actions/upload-artifact@v7
         with:

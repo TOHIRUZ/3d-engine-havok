@@ -14,7 +14,7 @@ namespace {
 
 // Same order as Key and MouseButton.
 constexpr int kKeyCodes[] = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S,     GLFW_KEY_D,          GLFW_KEY_Q,
-                             GLFW_KEY_E, GLFW_KEY_R, GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_ESCAPE};
+                             GLFW_KEY_E, GLFW_KEY_R, GLFW_KEY_F, GLFW_KEY_SPACE, GLFW_KEY_LEFT_SHIFT, GLFW_KEY_ESCAPE};
 static_assert(std::size(kKeyCodes) == static_cast<std::size_t>(Key::Count));
 constexpr int kButtonCodes[] = {GLFW_MOUSE_BUTTON_LEFT, GLFW_MOUSE_BUTTON_RIGHT};
 static_assert(std::size(kButtonCodes) == static_cast<std::size_t>(MouseButton::Count));
@@ -125,8 +125,9 @@ void Window::captureCursor(bool capture) {
     if (glfwRawMouseMotionSupported()) {
         glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, capture ? GLFW_TRUE : GLFW_FALSE);
     }
-    // The cursor jumps when its mode changes.
+    // The cursor jumps when its mode changes, and what it did before that was not looking around.
     ignoreNextMouseDelta_ = true;
+    mouseDelta_ = glm::vec2(0.0f);
 }
 
 glm::ivec2 Window::framebufferSize() const {

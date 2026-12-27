@@ -23,6 +23,10 @@ add_library(engine STATIC
     engine/assets/ModelFormats.h
     engine/assets/ModelLibrary.cpp
     engine/assets/ModelLibrary.h
+    engine/assets/SurfaceMaps.cpp
+    engine/assets/SurfaceMaps.h
+    engine/assets/TextureFiles.cpp
+    engine/assets/TextureFiles.h
     engine/core/FixedTimestep.h
     engine/core/History.h
     engine/core/Log.cpp
@@ -37,6 +41,12 @@ add_library(engine STATIC
     engine/platform/Window.h
     engine/renderer/Atmosphere.cpp
     engine/renderer/Atmosphere.h
+    engine/renderer/Bloom.cpp
+    engine/renderer/Bloom.h
+    engine/renderer/DescriptorSets.cpp
+    engine/renderer/DescriptorSets.h
+    engine/renderer/GlobalIllumination.cpp
+    engine/renderer/GlobalIllumination.h
     engine/renderer/Image.cpp
     engine/renderer/Image.h
     engine/renderer/Mesh.cpp
@@ -49,13 +59,19 @@ add_library(engine STATIC
     engine/renderer/SkyEnvironment.h
     engine/renderer/TextureTable.cpp
     engine/renderer/TextureTable.h
+    engine/renderer/VolumetricFog.cpp
+    engine/renderer/VolumetricFog.h
     engine/renderer/VulkanDevice.cpp
     engine/renderer/VulkanDevice.h
     engine/scene/Camera.cpp
     engine/scene/Camera.h
     engine/scene/DemoScene.cpp
     engine/scene/DemoScene.h
+    engine/scene/LandscapeRenderer.cpp
+    engine/scene/LandscapeRenderer.h
     engine/scene/Material.h
+    engine/scene/MaterialTextures.cpp
+    engine/scene/MaterialTextures.h
     engine/scene/Scene.cpp
     engine/scene/Scene.h
     engine/scene/SceneFile.cpp
@@ -66,6 +82,10 @@ add_library(engine STATIC
     engine/scene/SceneRuntime.h
     engine/ui/UiLayer.cpp
     engine/ui/UiLayer.h
+    engine/world/Terrain.cpp
+    engine/world/Terrain.h
+    engine/world/Vegetation.cpp
+    engine/world/Vegetation.h
     "${UI_FONT_HEADER}")
 target_include_directories(engine PUBLIC engine)
 target_link_libraries(engine PUBLIC glm::glm PRIVATE Jolt glfw vulkan_support imgui_support model_support nlohmann_json::nlohmann_json)
@@ -76,6 +96,18 @@ else()
     target_compile_options(engine PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 engine_add_shaders(engine
+    shaders/bloom_down.comp
+    shaders/bloom_up.comp
+    shaders/depth.vert
+    shaders/grass.vert
+    shaders/grass.frag
+    shaders/water.vert
+    shaders/water.frag
+    shaders/fog_scatter.comp
+    shaders/fog_sum.comp
+    shaders/voxel.vert
+    shaders/voxel.frag
+    shaders/voxel_light.comp
     shaders/mesh.vert
     shaders/mesh.frag
     shaders/shadow.vert
@@ -100,6 +132,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(engine_tests tests/tests.cpp)
     target_link_libraries(engine_tests PRIVATE engine)
-    target_compile_definitions(engine_tests PRIVATE MODELS_DIR="${CMAKE_SOURCE_DIR}/models")
+    target_compile_definitions(engine_tests PRIVATE MODELS_DIR="${CMAKE_SOURCE_DIR}/models"
+                               MATERIALS_DIR="${CMAKE_SOURCE_DIR}/materials")
     add_test(NAME engine_tests COMMAND engine_tests)
 endif()

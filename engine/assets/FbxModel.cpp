@@ -1,4 +1,5 @@
 #include "assets/ModelFormats.h"
+#include "assets/TextureFiles.h"
 #include "core/Log.h"
 #include "core/Path.h"
 
@@ -6,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -20,104 +20,6 @@ namespace engine {
 namespace {
 
 // --- Texture files ---------------------------------------------------------------------------
-
-// Models from asset sites often come with textures that the file does not refer to, or refers to
-// by a path on the author's computer. Those are recognized by their names, for example
-// "Wall_BaseColor.png" and "Wall_Normal.png".
-enum class MapKind { Color, Normal, Roughness, Glossiness, Metallic, Occlusion, Opacity, Emissive, Packed, Unknown };
-
-struct MapSuffix {
-    std::string_view text;
-    MapKind kind;
-};
-constexpr MapSuffix kSuffixes[] = {
-    {"basecolor", MapKind::Color},      {"albedotransparency", MapKind::Color},
-    {"basecolour", MapKind::Color},     {"albedo", MapKind::Color},
-    {"diffuse", MapKind::Color},        {"diff", MapKind::Color},
-    {"dif", MapKind::Color},            {"color", MapKind::Color},
-    {"colour", MapKind::Color},         {"col", MapKind::Color},
-    {"alb", MapKind::Color},            {"bc", MapKind::Color},
-    {"d", MapKind::Color},              {"normalopengl", MapKind::Normal},
-    {"normaldirectx", MapKind::Normal}, {"normalgl", MapKind::Normal},
-    {"normaldx", MapKind::Normal},      {"normalmap", MapKind::Normal},
-    {"normal", MapKind::Normal},        {"norm", MapKind::Normal},
-    {"nrm", MapKind::Normal},           {"nor", MapKind::Normal},
-    {"n", MapKind::Normal},             {"roughness", MapKind::Roughness},
-    {"rough", MapKind::Roughness},      {"rgh", MapKind::Roughness},
-    {"r", MapKind::Roughness},          {"glossiness", MapKind::Glossiness},
-    {"gloss", MapKind::Glossiness},     {"metalness", MapKind::Metallic},
-    {"metallic", MapKind::Metallic},    {"metal", MapKind::Metallic},
-    {"m", MapKind::Metallic},           {"ambientocclusion", MapKind::Occlusion},
-    {"mixedao", MapKind::Occlusion},    {"occlusion", MapKind::Occlusion},
-    {"ao", MapKind::Occlusion},         {"opacity", MapKind::Opacity},
-    {"alpha", MapKind::Opacity},        {"mask", MapKind::Opacity},
-    {"emissive", MapKind::Emissive},    {"emission", MapKind::Emissive},
-    {"occlusionroughnessmetallic", MapKind::Packed}, {"orm", MapKind::Packed},
-    {"arm", MapKind::Packed}};
-
-// Letters and digits in lower case. Everything beyond ASCII is kept.
-std::string simplified(std::string_view name) {
-    std::string result;
-    for (const char c : lowerCase(std::string(name))) {
-        if (static_cast<unsigned char>(c) >= 128 || std::isalnum(static_cast<unsigned char>(c))) {
-            result += c;
-        }
-    }
-    return result;
-}
-
-struct ImageFile {
-    std::filesystem::path path;
-    std::string set; // Simplified name without the suffix; files of one material share it.
-    MapKind kind = MapKind::Unknown;
-};
-
-ImageFile classify(const std::filesystem::path& path) {
-    std::string stem = lowerCase(pathToUtf8(path.stem()));
-    // Skips sizes such as "_4k" and "_2048" at the end.
-    const auto isSize = [](std::string_view word) {
-        if (word.ends_with('k')) {
-            word.remove_suffix(1);
-            return !word.empty() && word.size() <= 2 && word.find_first_not_of("0123456789") == std::string_view::npos;
-        }
-        return word == "512" || word == "1024" || word == "2048" || word == "4096" || word == "8192";
-    };
-    constexpr std::string_view kSeparators = "_-. ";
-    while (true) {
-        const std::size_t separator = stem.find_last_of(kSeparators);
-        if (separator == std::string::npos || !isSize(std::string_view(stem).substr(separator + 1))) {
-            break;
-        }
-        stem.resize(separator);
-    }
-    // The longest suffix wins. Short ones only count as separate words.
-    ImageFile image{path, simplified(stem), MapKind::Unknown};
-    const std::string whole = image.set;
-    const std::size_t separator = stem.find_last_of(kSeparators);
-    const std::string lastWord = simplified(separator == std::string::npos ? stem : stem.substr(separator + 1));
-    std::size_t longest = 0;
-    for (const MapSuffix& suffix : kSuffixes) {
-        const bool matches = suffix.text.size() >= 5 ? whole.ends_with(suffix.text) : lastWord == suffix.text;
-        if (matches && suffix.text.size() > longest) {
-            longest = suffix.text.size();
-            image.kind = suffix.kind;
-        }
-    }
-    image.set.resize(whole.size() - longest);
-    if (image.kind == MapKind::Unknown) {
-        // Some authors put the kind first, as in "normal_map_wood".
-        for (const MapSuffix& prefix : {MapSuffix{"normalmap", MapKind::Normal}, MapSuffix{"normal", MapKind::Normal},
-                                        MapSuffix{"diffuse", MapKind::Color}, MapSuffix{"albedo", MapKind::Color},
-                                        MapSuffix{"texture", MapKind::Color}}) {
-            if (whole.starts_with(prefix.text)) {
-                image.kind = prefix.kind;
-                image.set = whole.substr(prefix.text.size());
-                break;
-            }
-        }
-    }
-    return image;
-}
 
 // Images in the model's folder, below it, and in a texture folder beside it.
 class ImageFolder {
@@ -135,10 +37,10 @@ public:
     }
 
     // Finds a file by its name alone, because the folders differ between computers.
-    const ImageFile* find(std::string_view name) const {
+    const TextureFile* find(std::string_view name) const {
         const std::size_t slash = name.find_last_of("/\\");
         const std::string wanted = lowerCase(std::string(slash == std::string_view::npos ? name : name.substr(slash + 1)));
-        for (const ImageFile& image : images_) {
+        for (const TextureFile& image : images_) {
             if (!wanted.empty() && lowerCase(pathToUtf8(image.path.filename())) == wanted) {
                 return &image;
             }
@@ -146,8 +48,8 @@ public:
         return nullptr;
     }
 
-    const ImageFile* find(const std::string& set, MapKind kind) const {
-        for (const ImageFile& image : images_) {
+    const TextureFile* find(const std::string& set, MapKind kind) const {
+        for (const TextureFile& image : images_) {
             if (image.kind == kind && image.set == set) {
                 return &image;
             }
@@ -158,7 +60,7 @@ public:
     // The set of textures whose name fits the material best.
     std::optional<std::string> setFor(const std::string& material, bool onlyMaterial) const {
         std::set<std::string> sets;
-        for (const ImageFile& image : images_) {
+        for (const TextureFile& image : images_) {
             if (image.kind == MapKind::Color) {
                 sets.insert(image.set);
             }
@@ -190,16 +92,13 @@ private:
             if (it.depth() >= kMaxDepth) {
                 it.disable_recursion_pending();
             }
-            const std::string extension = lowerCaseExtension(it->path());
-            for (const std::string_view known : {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".psd"}) {
-                if (extension == known) {
-                    images_.push_back(classify(it->path()));
-                }
+            if (isImageFile(it->path())) {
+                images_.push_back(classifyTexture(it->path()));
             }
         }
     }
 
-    std::vector<ImageFile> images_;
+    std::vector<TextureFile> images_;
 };
 
 // --- Scene -----------------------------------------------------------------------------------
@@ -356,7 +255,7 @@ private:
             return std::nullopt;
         }
         for (const ufbx_string& name : {texture->relative_filename, texture->filename, texture->absolute_filename}) {
-            if (const ImageFile* file = images_.find(text(name))) {
+            if (const TextureFile* file = images_.find(text(name))) {
                 return imageFor(file);
             }
         }
@@ -368,7 +267,7 @@ private:
         return std::nullopt;
     }
 
-    std::optional<Image> imageFor(const ImageFile* file) {
+    std::optional<Image> imageFor(const TextureFile* file) {
         if (!file) {
             return std::nullopt;
         }
@@ -403,7 +302,7 @@ private:
         // The other files of the same set fill in what the material leaves out.
         std::optional<std::string> set;
         if (color) {
-            const ImageFile known = classify(pathFromUtf8(color->name));
+            const TextureFile known = classifyTexture(pathFromUtf8(color->name));
             if (!known.set.empty() && known.kind == MapKind::Color) {
                 set = known.set;
             }
@@ -445,11 +344,8 @@ private:
         const std::optional<Image> normalImage =
             imageOf(textureOf({&pbr.normal_map, &fbx.normal_map, &fbx.bump}), MapKind::Normal);
         if (std::optional<TextureData> normal = decode(normalImage); normal && looksLikeNormals(*normal)) {
-            const std::string name = simplified(normalImage->name);
-            if (name.find("directx") != std::string::npos || name.find("normaldx") != std::string::npos) {
-                for (std::size_t i = 1; i < normal->pixels.size(); i += 4) {
-                    normal->pixels[i] = static_cast<std::uint8_t>(255 - normal->pixels[i]);
-                }
+            if (hasInvertedGreen(normalImage->name)) {
+                invert(*normal, 1, 1);
             }
             material.normalTexture = addTexture(std::move(*normal), false);
         }
@@ -508,8 +404,8 @@ private:
             for (std::uint32_t y = 0; y < main.height; ++y) {
                 for (std::uint32_t x = 0; x < main.width; ++x) {
                     std::uint8_t* pixel = &combined.pixels[(std::size_t{y} * main.width + x) * 4];
-                    pixel[1] = roughness ? sample(*roughness, x, y, main) : std::uint8_t{255};
-                    pixel[2] = metallic ? sample(*metallic, x, y, main) : std::uint8_t{255};
+                    pixel[1] = roughness ? redAt(*roughness, x, y, main) : std::uint8_t{255};
+                    pixel[2] = metallic ? redAt(*metallic, x, y, main) : std::uint8_t{255};
                 }
             }
             material.metallicRoughnessTexture = addTexture(std::move(combined), false);
@@ -536,21 +432,6 @@ private:
         }
         return 1.0f - static_cast<float>((color.value_vec3.x + color.value_vec3.y + color.value_vec3.z) / 3.0 *
                                          factor.value_real);
-    }
-
-    // Red channel at the same place of a texture that may have another size.
-    static std::uint8_t sample(const TextureData& texture, std::uint32_t x, std::uint32_t y, const TextureData& grid) {
-        const std::size_t column = std::size_t{x} * texture.width / grid.width;
-        const std::size_t row = std::size_t{y} * texture.height / grid.height;
-        return texture.pixels[(row * texture.width + column) * 4];
-    }
-
-    static void invert(TextureData& texture) {
-        for (std::size_t i = 0; i < texture.pixels.size(); ++i) {
-            if (i % 4 != 3) {
-                texture.pixels[i] = static_cast<std::uint8_t>(255 - texture.pixels[i]);
-            }
-        }
     }
 
     // Opacity is stored in the alpha channel of its image, or in the brightness when there is none.

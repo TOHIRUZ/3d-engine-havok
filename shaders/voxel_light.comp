@@ -1,0 +1,61 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#define VOXELS_BEFORE_UPDATE
+#include "common.glsl"
+#include "voxels.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+layout(set = 0, binding = 4) uniform samplerCube skyCube;
+layout(set = 2, binding = 0, r32ui) uniform readonly uimage3D voxelColor;
+layout(set = 2, binding = 1, r32ui) uniform readonly uimage3D voxelNormal;
+layout(set = 2, binding = 2, rgba16f) uniform writeonly image3D voxelLight;
+
+const float PI = 3.14159265359;
+
+// Works out the light that leaves every voxel. Light gathered from the previous frames bounces
+// once more in each update, which adds up to any number of bounces.
+void main() {
+    ivec3 voxel = ivec3(gl_GlobalInvocationID);
+    uint level = frame.voxelUpdate.x;
+    vec4 grid = frame.voxelGrids[level];
+
+    vec4 before = vec4(0.0);
+    bool known = false;
+    if (frame.voxelUpdate.z != 0u) {
+        vec4 old = frame.previousVoxelGrids[level];
+        ivec3 oldVoxel = voxel + ivec3(round((grid.xyz - old.xyz) / grid.w));
+        if (all(greaterThanEqual(oldVoxel, ivec3(0))) && all(lessThan(oldVoxel, imageSize(voxelLight)))) {
+            before = texelFetch(voxelRadiance[nonuniformEXT(level)], oldVoxel, 0);
+            known = true;
+        }
+    }
+
+    vec4 now = vec4(0.0);
+    uint packedColor = imageLoad(voxelColor, voxel).r;
+    if (packedColor != 0u) {
+        vec3 color = vec3(uvec3(packedColor >> 16, packedColor >> 8, packedColor) & 255u) / 255.0;
+        color *= color;
+        uint brightness = packedColor >> 24;
+        if (brightness > 0u) {
+            now = vec4(color * exp2(float(brightness - 1u) / 254.0 * 20.0 - 10.0), 1.0);
+        } else {
+            uint packedNormal = imageLoad(voxelNormal, voxel).r;
+            vec3 normal = normalize(vec3(uvec3(packedNormal >> 20, packedNormal >> 10, packedNormal) & 1023u) / 1023.0 * 2.0 - 1.0);
+            vec3 position = grid.xyz + (vec3(voxel) + 0.5) * grid.w;
+
+            vec3 toLight = frame.directionToLight.xyz;
+            float NoL = dot(normal, toLight);
+            vec3 litSide = NoL < 0.0 ? -normal : normal;
+            vec4 shadow = traceVoxelCone(position + litSide * grid.w * 1.5, toLight, 0.02, grid.w, grid.w, 64);
+            vec3 arriving = frame.lightIlluminanceFog.rgb * abs(NoL) * (1.0 - shadow.a);
+            // Inside a solid object everything is dark, so the brighter side is the open one.
+            arriving += PI * max(gatherDiffuseLight(skyCube, position, normal, normal),
+                                 gatherDiffuseLight(skyCube, position, -normal, -normal));
+            now = vec4(min(color, vec3(0.9)) / PI * arriving, 1.0);
+        }
+    }
+    // Changes fade in over a few updates.
+    imageStore(voxelLight, voxel, known ? mix(before, now, 0.35) : now);
+}

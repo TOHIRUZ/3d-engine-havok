@@ -2,6 +2,8 @@
 
 #include "assets/ModelLibrary.h"
 #include "renderer/Renderer.h"
+#include "scene/LandscapeRenderer.h"
+#include "scene/MaterialTextures.h"
 #include "scene/Scene.h"
 
 #include <unordered_map>
@@ -16,6 +18,8 @@ public:
     SceneRenderer(Renderer& renderer, ModelLibrary& models);
 
     void draw(const Scene& scene);
+    // Time in seconds moves the wind and the waves.
+    void draw(const Landscape& landscape, const glm::vec3& cameraPosition, float time);
     // Draws the entity somewhere else than where it stands in its scene.
     void draw(const Entity& entity, const glm::mat4& transform);
 
@@ -28,6 +32,8 @@ private:
 
     Renderer& renderer_;
     ModelLibrary& models_;
+    MaterialTextures materials_;
+    LandscapeRenderer landscape_;
     MeshHandle box_;
     MeshHandle sphere_;
     MeshHandle cylinder_;

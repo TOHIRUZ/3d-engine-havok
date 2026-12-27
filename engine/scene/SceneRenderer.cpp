@@ -7,6 +7,8 @@ namespace engine {
 SceneRenderer::SceneRenderer(Renderer& renderer, ModelLibrary& models)
     : renderer_(renderer),
       models_(models),
+      materials_(renderer),
+      landscape_(renderer, materials_),
       box_(renderer.createMesh(makeCube())),
       sphere_(renderer.createMesh(makeSphere())),
       cylinder_(renderer.createMesh(makeCylinder())) {}
@@ -17,12 +19,23 @@ void SceneRenderer::draw(const Scene& scene) {
     }
 }
 
+void SceneRenderer::draw(const Landscape& landscape, const glm::vec3& cameraPosition, float time) {
+    landscape_.draw(landscape, cameraPosition, time);
+}
+
 void SceneRenderer::draw(const Entity& entity, const glm::mat4& transform) {
     Surface surface;
     surface.baseColor = glm::vec4(entity.material.baseColor, 1.0f);
     surface.roughness = entity.material.roughness;
     surface.metallic = entity.material.metallic;
     surface.grid = entity.material.grid;
+    const MaterialMaps* const maps = entity.material.maps.empty() ? nullptr : materials_.find(entity.material.maps);
+    const auto cover = [&](Surface& covered) {
+        if (maps) {
+            applyMaps(covered, *maps, entity.material.mapScale, entity.material.relief);
+        }
+    };
+    cover(surface);
     switch (entity.shape) {
     case Shape::Box: renderer_.draw(box_, transform, surface); break;
     case Shape::Sphere: renderer_.draw(sphere_, transform, surface); break;
@@ -31,6 +44,9 @@ void SceneRenderer::draw(const Entity& entity, const glm::mat4& transform) {
         if (const Model* model = models_.find(entity.model)) {
             for (const Part& part : parts(*model)) {
                 Surface tinted = part.surface;
+                if (tinted.alphaMode == AlphaMode::Opaque) { // Glass and leaves keep their own look.
+                    cover(tinted);
+                }
                 tinted.baseColor *= glm::vec4(entity.material.baseColor, 1.0f);
                 renderer_.draw(part.mesh, transform, tinted);
             }

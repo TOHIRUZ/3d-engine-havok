@@ -34,6 +34,7 @@ struct Image {
 
 struct ImageDesc {
     VkExtent2D extent{};
+    std::uint32_t depth = 1; // More than one for VK_IMAGE_VIEW_TYPE_3D.
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageUsageFlags usage = 0;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;

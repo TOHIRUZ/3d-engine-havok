@@ -19,6 +19,8 @@ constexpr int kVersion = 2;
 constexpr std::pair<Shape, const char*> kShapes[] = {
     {Shape::Box, "box"}, {Shape::Sphere, "sphere"}, {Shape::Cylinder, "cylinder"}, {Shape::Model, "model"}};
 
+constexpr const char* kGroundNames[] = {"grass", "soil", "sand", "rock"};
+
 Json toJson(const glm::vec3& v) { return Json::array({v.x, v.y, v.z}); }
 
 glm::vec3 readVec3(const Json& parent, const char* key, const glm::vec3& fallback) {
@@ -60,16 +62,24 @@ const char* shapeName(Shape shape) {
     throw std::logic_error("Shape has no file name");
 }
 
+// Scenes may come from other people and must not reach outside of the engine's folder.
+std::string readAssetPath(const Json& parent, const char* key, const std::string& fallback) {
+    const std::string text = parent.value(key, fallback);
+    const std::filesystem::path path = pathFromUtf8(text).lexically_normal();
+    if (!text.empty() && (path.is_absolute() || path.has_root_path() || *path.begin() == "..")) {
+        throw std::runtime_error("недопустимый путь к файлу: " + text);
+    }
+    return text;
+}
+
 Entity readEntity(const Json& json) {
     Entity entity;
     entity.name = json.value("name", "");
     entity.shape = readShape(json.at("shape").get<std::string>());
     if (entity.shape == Shape::Model) {
-        entity.model = json.at("model").get<std::string>();
-        // Scenes may come from other people and must not reach outside of the engine's folder.
-        const std::filesystem::path path = pathFromUtf8(entity.model).lexically_normal();
-        if (path.empty() || path.is_absolute() || path.has_root_path() || *path.begin() == "..") {
-            throw std::runtime_error("недопустимый путь к модели: " + entity.model);
+        entity.model = readAssetPath(json, "model", "");
+        if (entity.model.empty()) {
+            throw std::runtime_error("у модели не указан файл");
         }
     }
     entity.position = readVec3(json, "position", entity.position);
@@ -83,6 +93,9 @@ Entity readEntity(const Json& json) {
     entity.material.roughness = std::clamp(material.value("roughness", entity.material.roughness), 0.0f, 1.0f);
     entity.material.metallic = std::clamp(material.value("metallic", entity.material.metallic), 0.0f, 1.0f);
     entity.material.grid = material.value("grid", false);
+    entity.material.maps = readAssetPath(material, "maps", "");
+    entity.material.mapScale = std::clamp(material.value("mapScale", entity.material.mapScale), 0.01f, 100.0f);
+    entity.material.relief = std::clamp(material.value("relief", entity.material.relief), 0.0f, 4.0f);
 
     const Json physics = json.value("physics", Json::object());
     entity.dynamic = physics.value("dynamic", false);
@@ -115,6 +128,84 @@ Sun sunFromVersion1(const Json& json) {
     return sun;
 }
 
+// Heights are stored in steps of 1/64 metre as text, two bytes each, because a list of numbers
+// would make the file many times larger.
+constexpr float kHeightSteps = 64.0f;
+constexpr float kLowestHeight = -512.0f;
+constexpr std::string_view kBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string encodeHeights(const std::vector<float>& heights) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(heights.size() * 2 + 2);
+    for (const float height : heights) {
+        const auto value =
+            static_cast<std::uint32_t>(std::clamp(std::round((height - kLowestHeight) * kHeightSteps), 0.0f, 65535.0f));
+        bytes.push_back(static_cast<std::uint8_t>(value & 255u));
+        bytes.push_back(static_cast<std::uint8_t>(value >> 8));
+    }
+    const std::size_t used = bytes.size();
+    bytes.resize((used + 2) / 3 * 3, 0);
+    std::string text;
+    text.reserve(bytes.size() / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::uint32_t group = static_cast<std::uint32_t>(bytes[i]) << 16 |
+                                    static_cast<std::uint32_t>(bytes[i + 1]) << 8 | bytes[i + 2];
+        for (int shift = 18; shift >= 0; shift -= 6) {
+            text.push_back(kBase64[group >> shift & 63u]);
+        }
+    }
+    // Padding marks the bytes that were added.
+    for (std::size_t i = 0; i < bytes.size() - used; ++i) {
+        text[text.size() - 1 - i] = '=';
+    }
+    return text;
+}
+
+std::vector<float> decodeHeights(const std::string& text) {
+    const std::size_t count = static_cast<std::size_t>(Terrain::kSamples) * Terrain::kSamples;
+    std::vector<float> heights;
+    heights.reserve(count);
+    std::uint32_t bits = 0;
+    int available = 0;
+    for (const char c : text) {
+        const std::size_t value = kBase64.find(c);
+        if (value == std::string_view::npos) {
+            break;
+        }
+        bits = bits << 6 | static_cast<std::uint32_t>(value);
+        available += 6;
+        if (available >= 16) {
+            available -= 16;
+            const std::uint32_t pair = bits >> available & 0xffffu;
+            const std::uint32_t steps = pair >> 8 | (pair & 255u) << 8;
+            heights.push_back(static_cast<float>(steps) / kHeightSteps + kLowestHeight);
+        }
+    }
+    if (heights.size() != count) {
+        throw std::runtime_error("рельеф повреждён");
+    }
+    return heights;
+}
+
+Landscape readLandscape(const Json& json) {
+    Landscape landscape;
+    landscape.sea = json.value("sea", landscape.sea);
+    landscape.seaLevel = std::clamp(json.value("seaLevel", landscape.seaLevel), -400.0f, 600.0f);
+    landscape.grass = std::clamp(json.value("grass", landscape.grass), 0.0f, 1.0f);
+    landscape.plantDensity = std::clamp(json.value("plants", landscape.plantDensity), 0.0f, 1.0f);
+    const Json ground = json.value("ground", Json::object());
+    for (std::size_t i = 0; i < landscape.ground.size(); ++i) {
+        landscape.ground[i] = readAssetPath(ground, kGroundNames[i], landscape.ground[i]);
+    }
+    if (json.contains("heights")) {
+        Terrain terrain;
+        terrain.spacing = std::clamp(json.value("spacing", terrain.spacing), 0.25f, 16.0f);
+        terrain.heights = decodeHeights(json.at("heights").get<std::string>());
+        landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
+    }
+    return landscape;
+}
+
 Sun readSun(const Json& json) {
     Sun sun;
     sun.time = std::clamp(json.value("time", sun.time), 0.0f, 24.0f);
@@ -144,12 +235,17 @@ std::string sceneToJson(const Scene& scene) {
                       {"density", entity.density},
                       {"friction", entity.friction},
                       {"restitution", entity.restitution}}}};
+        if (!entity.material.maps.empty()) {
+            object["material"]["maps"] = entity.material.maps;
+            object["material"]["mapScale"] = entity.material.mapScale;
+            object["material"]["relief"] = entity.material.relief;
+        }
         if (entity.shape == Shape::Model) {
             object["model"] = entity.model;
         }
         objects.push_back(std::move(object));
     }
-    const Json root{{"format", kFormat},
+    Json root{{"format", kFormat},
                     {"version", kVersion},
                     {"sun",
                      {{"time", scene.sun.time},
@@ -157,8 +253,23 @@ std::string sceneToJson(const Scene& scene) {
                       {"color", toJson(scene.sun.color)},
                       {"intensity", scene.sun.intensity}}},
                     {"visibility", scene.visibility},
+                    {"clouds", scene.clouds},
                     {"exposure", scene.exposure},
                     {"objects", std::move(objects)}};
+    const Landscape& landscape = scene.landscape;
+    if (landscape.terrain || landscape.sea) {
+        root["landscape"] = {{"sea", landscape.sea},
+                             {"seaLevel", landscape.seaLevel},
+                             {"grass", landscape.grass},
+                             {"plants", landscape.plantDensity}};
+        for (std::size_t i = 0; i < landscape.ground.size(); ++i) {
+            root["landscape"]["ground"][kGroundNames[i]] = landscape.ground[i];
+        }
+        if (landscape.terrain) {
+            root["landscape"]["spacing"] = landscape.terrain->spacing;
+            root["landscape"]["heights"] = encodeHeights(landscape.terrain->heights);
+        }
+    }
     // Replaces invalid UTF-8 in names instead of failing to save.
     return root.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
 }
@@ -179,11 +290,16 @@ Scene sceneFromJson(std::string_view text) {
         scene.sun.color = glm::clamp(scene.sun.color, 0.0f, 1.0f);
         scene.sun.intensity = std::max(scene.sun.intensity, 0.0f);
         scene.visibility = std::clamp(root.value("visibility", scene.visibility), 10.0f, 1.0e6f);
+        scene.clouds = std::clamp(root.value("clouds", scene.clouds), 0.0f, 1.0f);
         const float exposure = version == 1 ? root.value("exposure", 0.65f) / 0.65f : root.value("exposure", 1.0f);
         scene.exposure = std::max(exposure, 0.0f);
+        if (root.contains("landscape")) {
+            scene.landscape = readLandscape(root.at("landscape"));
+        }
         for (const Json& object : root.at("objects")) {
             scene.add(readEntity(object));
         }
+        growPlants(scene);
         return scene;
     } catch (const nlohmann::json::exception& error) {
         throw std::runtime_error(std::string("файл сцены повреждён: ") + error.what());

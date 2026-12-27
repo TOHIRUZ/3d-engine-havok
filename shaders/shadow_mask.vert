@@ -14,6 +14,11 @@ layout(push_constant) uniform Push {
 
 void main() {
     outUv = inUv;
-    outInstance = gl_InstanceIndex;
-    gl_Position = frame.shadowViewProjections[push.cascade] * instances[gl_InstanceIndex].model * vec4(inPosition, 1.0);
+    outInstance = INSTANCE_INDEX;
+    Instance instance = instances[INSTANCE_INDEX];
+    vec4 world = instance.model * vec4(inPosition, 1.0);
+    if ((instance.more.y & FLAG_FOLIAGE) != 0u) {
+        world.xyz += windOffset(world.xyz);
+    }
+    gl_Position = frame.shadowViewProjections[push.cascade] * world;
 }

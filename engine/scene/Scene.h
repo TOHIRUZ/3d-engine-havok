@@ -2,11 +2,15 @@
 
 #include "assets/ModelLibrary.h"
 #include "scene/Material.h"
+#include "world/Terrain.h"
+#include "world/Vegetation.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,7 +27,7 @@ struct Entity {
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 size{1.0f}; // Full extents in metres. Change it with resize().
-    Material material; // Models bring their own materials and only use the color, as a tint.
+    Material material; // Models bring their own materials; they only use the color, as a tint, and the maps.
 
     bool dynamic = false; // Moved by physics while the game runs; otherwise it stays in place.
     float density = 500.0f;
@@ -45,10 +49,34 @@ struct Sun {
 // Unit vector towards the sun; it points below the horizon at night.
 glm::vec3 directionToSun(const Sun& sun);
 
+// Folders with texture maps for grass, soil, sand and rock, in this order.
+using GroundMaterials = std::array<std::string, 4>;
+inline const GroundMaterials kDefaultGround{"materials/grass", "materials/soil", "materials/sand", "materials/rock"};
+
+// The ground, plants and sea. Change it with setTerrain() and growPlants(), which keep the plants
+// on the ground. Terrain and plants are shared between copies of a scene, which keeps undo cheap.
+struct Landscape {
+    std::shared_ptr<const Terrain> terrain; // Null when the scene has no landscape.
+    std::shared_ptr<const std::vector<Plant>> plants;
+    bool sea = false;
+    float seaLevel = 0.0f;
+    float grass = 1.0f; // From 0 to 1, like the density of the plants.
+    float plantDensity = 0.7f;
+    GroundMaterials ground = kDefaultGround;
+
+    bool operator==(const Landscape& other) const {
+        const bool sameTerrain = terrain == other.terrain || (terrain && other.terrain && *terrain == *other.terrain);
+        return sameTerrain && sea == other.sea && seaLevel == other.seaLevel && grass == other.grass &&
+               plantDensity == other.plantDensity && ground == other.ground;
+    }
+};
+
 struct Scene {
     std::vector<Entity> entities;
+    Landscape landscape;
     Sun sun;
     float visibility = 2000.0f; // Metres after which haze hides nearly everything.
+    float clouds = 0.4f;        // How much of the sky they cover, from 0 to 1.
     float exposure = 1.0f;      // Relative to an automatic exposure for the time of day.
     std::uint32_t nextId = 1;
 
@@ -59,10 +87,15 @@ struct Scene {
 
     // Compares the content; nextId is bookkeeping.
     bool operator==(const Scene& other) const {
-        return entities == other.entities && sun == other.sun && visibility == other.visibility &&
-               exposure == other.exposure;
+        return entities == other.entities && landscape == other.landscape && sun == other.sun && visibility == other.visibility &&
+               clouds == other.clouds && exposure == other.exposure;
     }
 };
+
+void setTerrain(Scene& scene, Terrain terrain);
+// Spreads the plants again, after a change of the ground, the sea level or the density, or when
+// something was built in the forest.
+void growPlants(Scene& scene);
 
 glm::mat4 transformMatrix(const Entity& entity);
 
@@ -71,11 +104,11 @@ glm::mat4 transformMatrix(const Entity& entity);
 void resize(Entity& entity, const glm::vec3& size);
 
 struct SceneHit {
-    std::uint32_t entity = 0;
+    std::uint32_t entity = 0; // Zero for the ground.
     float distance = 0.0f;
 };
 
-// Nearest entity along the ray. The direction must be normalized.
+// Nearest entity or ground along the ray. The direction must be normalized.
 std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
                                 const glm::vec3& direction);
 

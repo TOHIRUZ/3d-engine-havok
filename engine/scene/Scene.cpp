@@ -138,8 +138,33 @@ Lighting Scene::lighting() const {
     result.directionToMoon = -result.directionToSun;
     result.moonIlluminance = glm::vec3(0.62f, 0.76f, 1.0f) * (sun.intensity * 0.012f);
     result.fogDensity = 3.0f / visibility; // exp(-3) leaves 5 % of the light.
+    result.clouds = clouds;
     result.exposure = exposure;
     return result;
+}
+
+void setTerrain(Scene& scene, Terrain terrain) {
+    scene.landscape.terrain = std::make_shared<const Terrain>(std::move(terrain));
+    growPlants(scene);
+}
+
+void growPlants(Scene& scene) {
+    Landscape& landscape = scene.landscape;
+    landscape.plants.reset();
+    if (!landscape.terrain) {
+        return;
+    }
+    std::vector<Clearing> clearings;
+    for (const Entity& entity : scene.entities) {
+        const float radius = glm::length(glm::vec2(entity.size.x, entity.size.z)) * 0.5f;
+        // Something that large is a floor or a wall around everything.
+        constexpr float kLargest = 80.0f;
+        if (!entity.dynamic && radius < kLargest) {
+            clearings.push_back({{entity.position.x, entity.position.z}, radius});
+        }
+    }
+    landscape.plants = std::make_shared<const std::vector<Plant>>(scatterPlants(
+        *landscape.terrain, landscape.sea ? landscape.seaLevel : -1000.0f, landscape.plantDensity, clearings));
 }
 
 glm::mat4 transformMatrix(const Entity& entity) {
@@ -166,6 +191,11 @@ void resize(Entity& entity, const glm::vec3& size) {
 std::optional<SceneHit> raycast(const Scene& scene, ModelLibrary& models, const glm::vec3& origin,
                                 const glm::vec3& direction) {
     std::optional<SceneHit> nearest;
+    if (scene.landscape.terrain) {
+        if (const std::optional<float> distance = scene.landscape.terrain->raycast(origin, direction)) {
+            nearest = SceneHit{0, *distance};
+        }
+    }
     for (const Entity& entity : scene.entities) {
         // Scaling both by the inverse size keeps the ray parameter equal to the world distance.
         const glm::quat toLocal = glm::conjugate(entity.rotation);

@@ -67,6 +67,8 @@ VulkanDevice::VulkanDevice(const Window& window, bool enableValidation) {
         checkVk(glfwCreateWindowSurface(instance_.instance, window.handle(), nullptr, &surface_),
                 "Creating the window surface");
 
+        VkPhysicalDeviceFeatures features10{};
+        features10.fragmentStoresAndAtomics = VK_TRUE; // Turning the scene into voxels.
         VkPhysicalDeviceVulkan13Features features13{};
         features13.dynamicRendering = VK_TRUE;
         features13.synchronization2 = VK_TRUE;
@@ -79,6 +81,7 @@ VulkanDevice::VulkanDevice(const Window& window, bool enableValidation) {
         features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         auto physicalDevice = take(vkb::PhysicalDeviceSelector(instance_, surface_)
                                              .set_minimum_version(1, 3)
+                                             .set_required_features(features10)
                                              .set_required_features_13(features13)
                                              .set_required_features_12(features12)
                                              .prefer_gpu_device_type(vkb::PreferredDeviceType::discrete)
@@ -181,9 +184,9 @@ Image VulkanDevice::createImage(const ImageDesc& desc) const {
 
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.flags = desc.viewType == VK_IMAGE_VIEW_TYPE_CUBE ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-    info.imageType = VK_IMAGE_TYPE_2D;
+    info.imageType = desc.viewType == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     info.format = desc.format;
-    info.extent = {desc.extent.width, desc.extent.height, 1};
+    info.extent = {desc.extent.width, desc.extent.height, desc.depth};
     info.mipLevels = desc.mipLevels;
     info.arrayLayers = desc.layers;
     info.samples = desc.samples;
